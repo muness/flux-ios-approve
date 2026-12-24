@@ -52,12 +52,46 @@ func TestEnableTwiceThenDisableRestoresExactly(t *testing.T) {
 		}
 	}
 	expect(t, filepath.Join(p.etc, "sudo"), "#%PAM-1.0\n"+sudoMarker+"\n"+sudoRule+"\n"+fluxSudo[len("#%PAM-1.0\n"):])
-	expect(t, filepath.Join(p.etc, "polkit-1"), "#%PAM-1.0\n"+polkitMarker+"\n"+polkitRule+"\nauth include system-auth\naccount include system-auth\n")
+	expect(t, filepath.Join(p.etc, "polkit-1"), "#%PAM-1.0\n"+polkitMarker+"\n"+polkitRule(0)+"\nauth include system-auth\naccount include system-auth\n")
 	if err := p.disable(); err != nil {
 		t.Fatal(err)
 	}
 	expect(t, filepath.Join(p.etc, "sudo"), fluxSudo)
 	expect(t, filepath.Join(p.etc, "polkit-1"), stockPolkit)
+}
+
+// A typed password must jump exactly the fingerprint rules, including after an
+// upgrade from the rule that had no jump.
+func TestPolkitRuleSkipsTheFingerprintRules(t *testing.T) {
+	const fingerprint = "# Touch ID\n" +
+		"auth      [success=1 default=ignore] pam_exec.so quiet /usr/bin/omarchy-hw-laptop-closed\n" +
+		"auth      sufficient /usr/local/lib/omarchy-polkit/pam_fprintd.so polkit-password-switch\n" +
+		"auth      include system-auth\n"
+	old := polkitMarker + "\n-auth sufficient pam_flux_ios_approve.so\n" + fingerprint
+	got, err := addPolkit([]byte(old))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := polkitMarker + "\n-auth [success=done cred_insufficient=2 abort=die default=ignore] pam_flux_ios_approve.so skip=2\n" + fingerprint
+	if string(got) != want {
+		t.Fatalf("got:\n%s", got)
+	}
+}
+
+func TestPolkitRulePlacementLeavesOtherMethodsAlone(t *testing.T) {
+	// A security key keeps going first.
+	const key = "auth sufficient pam_u2f.so cue\nauth include system-auth\n"
+	got, err := addPolkit([]byte(key))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "auth sufficient pam_u2f.so cue\n" + polkitMarker + "\n" + polkitRule(0) + "\nauth include system-auth\n"; string(got) != want {
+		t.Fatalf("got:\n%s", got)
+	}
+	// A finger that is required alongside the password must not become enough.
+	if _, err := addPolkit([]byte("auth required pam_fprintd.so\nauth include system-auth\n")); !errors.Is(err, errRequiredFinger) {
+		t.Fatalf("required fingerprint: %v", err)
+	}
 }
 
 // Re-running `flux-cli approve setup` can leave Flux's rule above the alert,
@@ -80,7 +114,7 @@ func TestMissingFluxSudoStillEnablesPolkit(t *testing.T) {
 		t.Fatal(err)
 	}
 	expect(t, filepath.Join(p.etc, "sudo"), plain)
-	expect(t, filepath.Join(p.etc, "polkit-1"), "#%PAM-1.0\n"+polkitMarker+"\n"+polkitRule+"\nauth include system-auth\naccount include system-auth\n")
+	expect(t, filepath.Join(p.etc, "polkit-1"), "#%PAM-1.0\n"+polkitMarker+"\n"+polkitRule(0)+"\nauth include system-auth\naccount include system-auth\n")
 }
 
 func TestVendorOnlyPolkit(t *testing.T) {

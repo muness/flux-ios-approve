@@ -15,27 +15,33 @@ import (
 	"flux/internal/ipc"
 )
 
-const waitTime = 30 * time.Second
+const (
+	waitTime = 30 * time.Second
+	// A finger answers a desktop prompt within seconds; the phone is not
+	// alerted for those.
+	quietPeriod = 5 * time.Second
+)
 
 var dialEvery = 3 * time.Second
 
 func notify(mode string) error {
 	var alert ntfyAlert
+	var quiet time.Duration
 	switch mode {
 	case "sudo":
-		if u, err := user.Current(); err == nil && fingerEnrolled(context.Background(), u.Username) && atDesk(context.Background()) {
+		if fluxShowsDialog(context.Background()) {
 			return nil
 		}
 		alert = sudoAlert
 	case "polkit":
-		alert = polkitAlert
+		alert, quiet = polkitAlert, quietPeriod
 	default:
 		return errors.New("usage: flux-ios-approve notify sudo|polkit")
 	}
-	return notifyAndWait(os.Stderr, alert)
+	return notifyAndWait(os.Stderr, alert, quiet)
 }
 
-func notifyAndWait(out io.Writer, alert ntfyAlert) error {
+func notifyAndWait(out io.Writer, alert ntfyAlert, quiet time.Duration) error {
 	if os.Getuid() == 0 || os.Geteuid() != os.Getuid() {
 		return nil
 	}
@@ -54,7 +60,7 @@ func notifyAndWait(out io.Writer, alert ntfyAlert) error {
 		return errors.New("cannot connect to fluxd")
 	}
 	defer c.Close()
-	return waitForPhone(ctx, c, key.DeviceID, out, alert.notifyPhone)
+	return waitForPhone(ctx, c, key.DeviceID, out, quiet, alert.notifyPhone)
 }
 
 type snapshot struct {
@@ -109,7 +115,8 @@ func (s snapshot) online(id string) (bool, error) {
 	return false, errors.New("the enrolled Flux device is not a paired iPhone")
 }
 
-func waitForPhone(ctx context.Context, c *ipc.Client, id string, out io.Writer, notify func(context.Context) error) error {
+// waitForPhone alerts an absent phone, after quiet, and waits for it to connect.
+func waitForPhone(ctx context.Context, c *ipc.Client, id string, out io.Writer, quiet time.Duration, notify func(context.Context) error) error {
 	stop := context.AfterFunc(ctx, func() { c.Close() })
 	defer stop()
 	probe, cancel := context.WithTimeout(ctx, 3*time.Second)
@@ -124,10 +131,19 @@ func waitForPhone(ctx context.Context, c *ipc.Client, id string, out io.Writer, 
 	if online, err := state.online(id); err != nil || online {
 		return err
 	}
-	if err := notify(ctx); err != nil {
+	alert := func() error {
+		if err := notify(ctx); err != nil {
+			return err
+		}
+		fmt.Fprintln(out, "Open Flux on your iPhone. Waiting for it to connect…")
+		return nil
+	}
+	var due <-chan time.Time
+	if quiet > 0 {
+		due = time.After(quiet)
+	} else if err := alert(); err != nil {
 		return err
 	}
-	fmt.Fprintln(out, "Open Flux on your iPhone. Waiting for it to connect…")
 	// subscribe sends a fresh snapshot, including a link that came up while
 	// ntfy was handling the notification.
 	if err := c.Call("subscribe", nil, nil); err != nil {
@@ -140,6 +156,10 @@ func waitForPhone(ctx context.Context, c *ipc.Client, id string, out io.Writer, 
 		select {
 		case <-ctx.Done():
 			return errors.New("the iPhone did not connect in time")
+		case <-due:
+			if err := alert(); err != nil {
+				return err
+			}
 		case ev, ok := <-c.Events():
 			if !ok {
 				if ctx.Err() != nil {

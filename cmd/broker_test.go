@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"errors"
@@ -12,7 +13,7 @@ import (
 	"time"
 )
 
-func startTestRequest(t *testing.T, check func(context.Context, account) error, who account) (net.Conn, <-chan error) {
+func startTestRequest(t *testing.T, check func(context.Context, account, func() error) error, who account) (net.Conn, <-chan error) {
 	t.Helper()
 	client, server := net.Pipe()
 	t.Cleanup(func() { client.Close() })
@@ -41,17 +42,20 @@ func TestOnlyVerifiedRequestGetsApproval(t *testing.T) {
 		name string
 		who  account
 		err  error
-		ok   bool
+		want []byte // what the PAM module receives; 1 is approval
 	}{
-		{name: "verified", who: normal, ok: true},
-		{name: "signature rejected", who: normal, err: errors.New("invalid signature")},
-		{name: "root is refused", who: account{name: "root"}},
-		{name: "invalid account name is refused", who: account{uid: 1000, name: "../desktop-user"}},
+		{name: "verified", who: normal, want: []byte{replyAsking, replyApproved}},
+		{name: "signature rejected", who: normal, err: errors.New("invalid signature"), want: []byte{replyAsking}},
+		{name: "root is refused", who: account{name: "root"}, want: []byte{}},
+		{name: "invalid account name is refused", who: account{uid: 1000, name: "../desktop-user"}, want: []byte{}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			client, result := startTestRequest(t, func(_ context.Context, who account) error {
+			client, result := startTestRequest(t, func(_ context.Context, who account, asking func() error) error {
 				if who != normal {
 					t.Errorf("verifier received unexpected account %+v", who)
+				}
+				if err := asking(); err != nil {
+					return err
 				}
 				return tt.err
 			}, tt.who)
@@ -59,12 +63,8 @@ func TestOnlyVerifiedRequestGetsApproval(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !tt.ok {
-				if len(got) != 0 || <-result == nil {
-					t.Fatalf("refused request received %v", got)
-				}
-			} else if len(got) != 1 || got[0] != 1 || <-result != nil {
-				t.Fatalf("verified request received %v", got)
+			if err := <-result; !bytes.Equal(got, tt.want) || (err == nil) != bytes.Contains(tt.want, []byte{replyApproved}) {
+				t.Fatalf("received %v (%v), want %v", got, err, tt.want)
 			}
 		})
 	}
@@ -109,7 +109,7 @@ func TestSudoApprovalInFlight(t *testing.T) {
 
 func TestClosingDialogPreventsLateSuccess(t *testing.T) {
 	started := make(chan struct{})
-	client, result := startTestRequest(t, func(ctx context.Context, _ account) error {
+	client, result := startTestRequest(t, func(ctx context.Context, _ account, _ func() error) error {
 		close(started)
 		<-ctx.Done()
 		// Deliberately report success after cancellation to simulate a race.

@@ -1,14 +1,13 @@
 # Maintainer: Muness Castle
 pkgname=flux-ios-approve
-pkgver=0.1.1
+pkgver=0.1.2
 pkgrel=1
 pkgdesc='Approve sudo and desktop prompts on your iPhone with stock Flux'
 arch=('aarch64' 'x86_64')
 url='https://github.com/muness/flux-ios-approve'
 license=('MIT')
-depends=('omarchy-flux>=0.21.1' 'pam' 'polkit' 'systemd' 'systemd-libs' 'util-linux' 'coreutils' 'bash')
+depends=('omarchy-flux>=0.21.1' 'pam' 'polkit' 'systemd' 'util-linux' 'coreutils' 'bash')
 makedepends=('git' 'go')
-checkdepends=('dbus')
 options=('!debug')
 install=$pkgname.install
 # Built inside the Flux v0.21.1 module so phone signatures are verified by
@@ -26,14 +25,16 @@ build() {
   CGO_ENABLED=0 go build -trimpath -o "$srcdir/$pkgname" ./ios-approve
   local cflags=(-Wall -Wextra -Werror)
   cc $CPPFLAGS $CFLAGS "${cflags[@]}" -fPIC -shared "$startdir/pam/pam_flux_ios_approve.c" \
-    -o "$srcdir/pam_flux_ios_approve.so" $LDFLAGS -Wl,-z,defs -lpam -lsystemd
+    -o "$srcdir/pam_flux_ios_approve.so" $LDFLAGS -Wl,-z,defs -lpam
   # The test supplies its own libpam stubs.
-  cc $CPPFLAGS $CFLAGS "${cflags[@]}" "$startdir/pam/switch_test.c" -o "$srcdir/switch_test" $LDFLAGS -lsystemd
+  cc $CPPFLAGS $CFLAGS "${cflags[@]}" -fPIC -shared "$startdir/pam/fake_fprintd.c" \
+    -o "$srcdir/pam_fprintd_fake.so" $LDFLAGS
+  cc $CPPFLAGS $CFLAGS "${cflags[@]}" "$startdir/pam/approve_test.c" -o "$srcdir/approve_test" $LDFLAGS
 }
 
 check() {
   (cd flux && go vet ./ios-approve && go test ./ios-approve)
-  dbus-run-session -- sh -c 'DBUS_SYSTEM_BUS_ADDRESS=$DBUS_SESSION_BUS_ADDRESS "$1"' sh "$srcdir/switch_test"
+  "$srcdir/approve_test" "$srcdir/pam_fprintd_fake.so"
 }
 
 package() {

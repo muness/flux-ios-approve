@@ -59,9 +59,12 @@ func TestWaitForEnrolledPhone(t *testing.T) {
 		initial    []phoneState
 		current    []phoneState
 		notifyErr  error
+		quiet      time.Duration
 		wantAlerts int
 		wantError  string
 	}{
+		{name: "connects in the quiet period", initial: []phoneState{offline}, current: []phoneState{online}, quiet: 100 * time.Millisecond},
+		{name: "still away after the quiet period", initial: []phoneState{offline}, current: []phoneState{offline}, quiet: 20 * time.Millisecond, wantAlerts: 1, wantError: "did not connect in time"},
 		{name: "already online", initial: []phoneState{online}},
 		{name: "reconnects before subscribe", initial: []phoneState{offline}, current: []phoneState{online}, wantAlerts: 1},
 		{name: "stock daemon starts before iPhone connects", initial: []phoneState{withoutIdentity}, current: []phoneState{online}, wantAlerts: 1},
@@ -87,7 +90,7 @@ func TestWaitForEnrolledPhone(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 250*time.Millisecond)
 			defer cancel()
 			alerts := 0
-			err = waitForPhone(ctx, c, "enrolled", io.Discard, func(context.Context) error {
+			err = waitForPhone(ctx, c, "enrolled", io.Discard, tt.quiet, func(context.Context) error {
 				alerts++
 				return tt.notifyErr
 			})
@@ -160,7 +163,7 @@ func TestDialsExtraAddressUntilTheDeviceConnects(t *testing.T) {
 	defer c.Close()
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 	defer cancel()
-	if err := waitForPhone(ctx, c, "enrolled", io.Discard, func(context.Context) error { return nil }); err != nil {
+	if err := waitForPhone(ctx, c, "enrolled", io.Discard, 0, func(context.Context) error { return nil }); err != nil {
 		t.Fatal(err)
 	}
 }

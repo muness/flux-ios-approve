@@ -25,10 +25,6 @@ func main() {
 	switch args := os.Args[1:]; {
 	case len(args) == 1 && args[0] == "broker":
 		broker()
-	case len(args) == 1 && args[0] == "at-desk":
-		if !atDesk(context.Background()) {
-			os.Exit(1)
-		}
 	case len(args) == 2 && args[0] == "notify":
 		err = notify(args[1])
 	case len(args) == 1 && args[0] == "setup":
@@ -100,7 +96,7 @@ func setup(out io.Writer) error {
 func status(out io.Writer) {
 	has := func(name, rule string) string {
 		b, err := os.ReadFile(filepath.Join(systemPAM.etc, name))
-		if err == nil && strings.Contains(string(b), rule+"\n") {
+		if err == nil && strings.Contains(string(b), rule) {
 			return "enabled"
 		}
 		return "not enabled"
@@ -109,7 +105,7 @@ func status(out io.Writer) {
 	if exec.Command("/usr/bin/systemctl", "is-active", "--quiet", socketUnit).Run() == nil {
 		active = "listening"
 	}
-	fmt.Fprintf(out, "sudo:   %s\nPolkit: %s, socket %s\n", has("sudo", sudoRule), has("polkit-1", polkitRule), active)
+	fmt.Fprintf(out, "sudo:   %s\nPolkit: %s, socket %s\n", has("sudo", sudoRule+"\n"), has("polkit-1", polkitModule), active)
 	if u := os.Getenv("USER"); os.Geteuid() != 0 && approve.ValidUser(u) {
 		_, keyErr := approve.ReadKey(approve.KeyPath(u), 0)
 		path, err := ntfyPath()

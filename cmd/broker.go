@@ -29,10 +29,14 @@ const (
 	fluxHelper    = "/usr/lib/flux/flux-approve"
 )
 
-var (
-	errSudoPending = errors.New("sudo is already asking the phone")
-	errAtDesk      = errors.New("the user is at the computer")
+// Replies to the PAM module: the phone is being asked, then it approved. Closing
+// without the first leaves the rest of the stack as it would be without us.
+const (
+	replyApproved = 0x01
+	replyAsking   = 0x02
 )
+
+var errSudoPending = errors.New("sudo is already asking the phone")
 
 type account struct {
 	uid  uint32
@@ -43,8 +47,8 @@ func broker() {
 	switch err := runBroker(); {
 	case err == nil:
 		fmt.Fprintln(os.Stderr, "flux-ios-approve: verified phone approval")
-	case errors.Is(err, errSudoPending), errors.Is(err, errAtDesk):
-		// The prompt falls through to the fingerprint or password.
+	case errors.Is(err, errSudoPending):
+		// sudo's desktop dialog keeps its fingerprint and password.
 	case errors.Is(err, context.Canceled):
 		fmt.Fprintln(os.Stderr, "flux-ios-approve: authentication cancelled")
 	default:
@@ -72,7 +76,8 @@ func runBroker() error {
 }
 
 // sudo's desktop dialog runs the Polkit PAM stack while Flux's own helper is
-// already asking the phone. A second request would race it for the same phone.
+// running. With the phone connected that helper is already asking it, and a
+// second request would race it for the same phone.
 func sudoApproving(proc, name string) bool {
 	exes, _ := filepath.Glob(filepath.Join(proc, "[0-9]*", "exe"))
 	for _, exe := range exes {
@@ -114,6 +119,23 @@ func asUser(ctx context.Context, name string, args ...string) error {
 	return cmd.Run()
 }
 
+// phoneOnline reports whether fluxd has a link to the enrolled phone.
+func phoneOnline(uid int, device string) bool {
+	c, err := ipc.Dial(approve.SocketPath(uid))
+	if err != nil {
+		return false
+	}
+	defer c.Close()
+	stop := time.AfterFunc(3*time.Second, func() { c.Close() })
+	defer stop.Stop()
+	var state snapshot
+	if err := c.Call("state", nil, &state); err != nil {
+		return false
+	}
+	online, err := state.online(device)
+	return err == nil && online
+}
+
 // wake alerts the phone and waits for it. It is best effort: without a
 // connected phone the approval below fails and PAM moves on.
 func wake(ctx context.Context, name string) error {
@@ -124,7 +146,7 @@ func wake(ctx context.Context, name string) error {
 
 // The native PAM module authenticates the account against the desktop agent's
 // original socket. The root-only connection carries that UID and exact PAM name.
-func serve(ctx context.Context, conn net.Conn, check func(context.Context, account) error) error {
+func serve(ctx context.Context, conn net.Conn, check func(context.Context, account, func() error) error) error {
 	defer conn.Close()
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -159,30 +181,35 @@ func serve(ctx context.Context, conn net.Conn, check func(context.Context, accou
 		_, _ = conn.Read(extra[:])
 		cancel()
 	}()
-	if err := check(ctx, who); err != nil {
+	asking := func() error {
+		_, err := conn.Write([]byte{replyAsking})
+		return err
+	}
+	if err := check(ctx, who, asking); err != nil {
 		return err
 	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	_, err := conn.Write([]byte{1})
+	_, err := conn.Write([]byte{replyApproved})
 	return err
 }
 
-func authenticate(ctx context.Context, who account) error {
+func authenticate(ctx context.Context, who account, asking func() error) error {
 	local, err := approve.LookupUser(who.name)
 	if err != nil || local.UID != int(who.uid) {
 		return errors.New("the requesting account is not a Flux local user")
 	}
-	if _, err := approve.ReadKey(approve.KeyPath(local.Name), 0); err != nil {
+	key, err := approve.ReadKey(approve.KeyPath(local.Name), 0)
+	if err != nil {
 		return errors.New("no enrolled phone for this account")
 	}
-	if sudoApproving("/proc", local.Name) {
+	// A phone that was away when sudo began still gets this dialog's request.
+	if sudoApproving("/proc", local.Name) && phoneOnline(local.UID, key.DeviceID) {
 		return errSudoPending
 	}
-	// The enrollment is read as root, which fprintd always answers.
-	if fingerEnrolled(ctx, local.Name) && asUser(ctx, local.Name, "at-desk") == nil {
-		return errAtDesk
+	if err := asking(); err != nil {
+		return err
 	}
 	if err := wake(ctx, local.Name); err != nil && ctx.Err() != nil {
 		return ctx.Err()

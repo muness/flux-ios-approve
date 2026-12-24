@@ -1,41 +1,64 @@
+/* Offers the iPhone beside the polkit dialog's own two methods: first with the
+ * fingerprint reader, then with the password field. PAM asks one thing at a
+ * time, so the local method runs in a child process while this one watches the
+ * phone; whichever answers first wins and the child is killed, which releases
+ * the reader. */
 #define _GNU_SOURCE
 
 #include <arpa/inet.h>
+#include <dlfcn.h>
 #include <errno.h>
-#include <sys/pidfd.h>
+#include <fcntl.h>
 #include <poll.h>
 #include <pwd.h>
-#include <security/pam_ext.h>
 #include <security/pam_modules.h>
+#include <signal.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
-#include <sys/random.h>
+#include <sys/pidfd.h>
+#include <sys/prctl.h>
 #include <sys/socket.h>
 #include <sys/un.h>
-#include <systemd/sd-bus.h>
-#include <time.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
-/* The broker waits up to 31s for the phone to connect and 20s for Face ID. */
-#define DEADLINE_SECONDS 55
-/* The polkit dialog's "Use password" protocol, shared with pam_fprintd. */
-#define SWITCH_NAME "net.reactivated.Fprint.PasswordSwitch"
+#ifndef BROKER_SOCKET /* the test redirects all of these */
+#define BROKER_SOCKET "/run/flux-ios-approve.sock"
+#define BROKER_UID 0
+#define MODULE_UID 0
+#define POLKIT_PAM "/etc/pam.d/polkit-1"
+#define LID_CLOSED "/usr/bin/omarchy-hw-laptop-closed"
+#define MODULE_DIR "/usr/lib/security/"
+#endif
 
-static const struct sockaddr_un broker_addr = {
-    .sun_family = AF_UNIX,
-    .sun_path = "/run/flux-ios-approve.sock",
+#define OUR_MODULE "pam_flux_ios_approve.so"
+#define BROKER_ASKING 0x02
+#define BROKER_APPROVED 0x01
+#define NOT_ASKING (-1)
+#define DIALOG_GONE (-2)
+
+struct agent {
+    struct ucred cred;
+    int pidfd;
 };
 
-/* One authentication: the agent that asked, and its "Use password" control. */
-struct request {
-    struct ucred agent;
-    int pidfd;
-    struct timespec deadline;
-    sd_bus *bus;
-    bool password_chosen;
+/* The fingerprint rules that follow this module in polkit-1. */
+struct stack {
+    int rules; /* how many, so a jump can pass exactly them */
+    bool lid_gate;
+    bool password_next; /* system-auth follows and will check a typed password */
+    bool required;      /* a fingerprint rule that is not just another way in */
+    char module[256]; /* empty when there is no fingerprint rule */
+    char args[256];
+};
+
+struct child {
+    pid_t pid;
+    int result; /* read end of its result pipe */
 };
 
 static bool socket_option(int fd, int option, void *value, socklen_t size)
@@ -66,198 +89,326 @@ static bool same_uid(int pidfd, uid_t uid)
            (info.mask & PIDFD_INFO_CREDS) && info.ruid == uid && info.euid == uid;
 }
 
-static bool deadline_remaining(const struct timespec *deadline, struct timespec *left)
-{
-    struct timespec now;
-    if (clock_gettime(CLOCK_MONOTONIC, &now) != 0)
-        return false;
-    left->tv_sec = deadline->tv_sec - now.tv_sec;
-    left->tv_nsec = deadline->tv_nsec - now.tv_nsec;
-    if (left->tv_nsec < 0) {
-        --left->tv_sec;
-        left->tv_nsec += 1000000000L;
-    }
-    return left->tv_sec >= 0 && (left->tv_sec || left->tv_nsec);
-}
-
-static bool is_agent(sd_bus_creds *creds, const struct request *req)
-{
-    struct pollfd exited = { .fd = req->pidfd, .events = POLLIN };
-    pid_t pid;
-    uid_t uid;
-    return sd_bus_creds_get_pid(creds, &pid) >= 0 && sd_bus_creds_get_euid(creds, &uid) >= 0 &&
-           pid == req->agent.pid && uid == req->agent.uid && poll(&exited, 1, 0) == 0;
-}
-
-static int use_password(sd_bus_message *message, void *userdata, sd_bus_error *error)
-{
-    struct request *req = userdata;
-    sd_bus_creds *creds = NULL;
-    (void)error;
-    if (sd_bus_message_has_signature(message, "") > 0 &&
-        sd_bus_query_sender_creds(message, SD_BUS_CREDS_PID | SD_BUS_CREDS_EUID, &creds) >= 0 &&
-        is_agent(creds, req))
-        req->password_chosen = true;
-    sd_bus_creds_unref(creds);
-    return 0;
-}
-
-/* An agent that speaks the protocol owns a per-process bus name and shows
- * "Use password" for this token. Other agents are sent nothing. */
-static void offer_password_switch(pam_handle_t *pamh, struct request *req)
-{
-    sd_bus *bus = NULL;
-    sd_bus_creds *creds = NULL;
-    unsigned char random[16];
-    char token[2 * sizeof(random) + 1], name[96], path[96];
-
-    if (sd_bus_open_system(&bus) < 0)
-        return;
-    sd_bus_set_method_call_timeout(bus, 2000000);
-    snprintf(name, sizeof(name), SWITCH_NAME ".Agent.p%ld", (long)req->agent.pid);
-    if (sd_bus_get_name_creds(bus, name, SD_BUS_CREDS_PID | SD_BUS_CREDS_EUID, &creds) < 0 ||
-        !is_agent(creds, req) ||
-        getrandom(random, sizeof(random), GRND_NONBLOCK) != sizeof(random))
-        goto unsupported;
-    for (size_t i = 0; i < sizeof(random); i++)
-        snprintf(token + 2 * i, 3, "%02x", random[i]);
-    snprintf(path, sizeof(path), "/net/reactivated/Fprint/PasswordSwitch/%s", token);
-    if (sd_bus_match_signal(bus, NULL, NULL, path, SWITCH_NAME, "UsePassword", use_password, req) < 0 ||
-        pam_info(pamh, "fprintd:password-switch:%s", token) != PAM_SUCCESS)
-        goto unsupported;
-    sd_bus_creds_unref(creds);
-    req->bus = bus;
-    return;
-unsupported:
-    sd_bus_creds_unref(creds);
-    sd_bus_flush_close_unref(bus);
-}
-
-/* A negative bridge fd probes only the agent and its process, without waiting. */
-static bool wait_bridge(struct request *req, int bridge, short events)
+static bool agent_gone(const struct agent *agent)
 {
     struct pollfd fds[] = {
         { .fd = STDIN_FILENO, .events = POLLRDHUP },
-        { .fd = req->pidfd, .events = POLLIN },
-        { .fd = bridge, .events = events },
-        { .fd = -1 },
+        { .fd = agent->pidfd, .events = POLLIN },
     };
-    for (;;) {
-        if (req->bus) {
-            int processed;
-            while ((processed = sd_bus_process(req->bus, NULL)) > 0)
-                ;
-            if (req->password_chosen)
-                return false;
-            fds[3].fd = processed < 0 ? -1 : sd_bus_get_fd(req->bus);
-            fds[3].events = processed < 0 ? 0 : (short)sd_bus_get_events(req->bus);
-        }
-        struct timespec left = { 0 };
-        if (!deadline_remaining(&req->deadline, &left))
-            return false;
-        if (bridge < 0)
-            left = (struct timespec){ 0 };
-        int ready = ppoll(fds, sizeof(fds) / sizeof(fds[0]), &left, NULL);
-        if (ready < 0 && errno == EINTR)
-            continue;
-        /* Cancellation wins even if the broker is simultaneously readable. */
-        if (ready < 0 || fds[0].revents || fds[1].revents)
-            return false;
-        if (bridge < 0 || fds[2].revents)
-            return true;
-    }
+    return poll(fds, 2, 0) > 0;
 }
 
-static bool request_approval(pam_handle_t *pamh, struct request *req, int bridge, const char *user)
+/* Takes the next word, or a whole [bracketed control]. */
+static char *next_word(char **rest)
 {
-    uid_t uid = req->agent.uid;
-    if (!wait_bridge(req, -1, 0))
-        return false;
-    if (connect(bridge, (const struct sockaddr *)&broker_addr, sizeof(broker_addr)) < 0) {
-        int error;
-        if (errno != EINPROGRESS || !wait_bridge(req, bridge, POLLOUT) ||
-            !socket_option(bridge, SO_ERROR, &error, sizeof(error)) || error)
-            return false;
+    char *start = *rest + strspn(*rest, " \t");
+    if (!*start || *start == '\n')
+        return NULL;
+    char *end = *start == '[' ? strchr(start, ']') : NULL;
+    end = end ? end + 1 : start + strcspn(start, " \t\n");
+    *rest = *end ? end + 1 : end;
+    *end = '\0';
+    return start;
+}
+
+static void read_stack(struct stack *stack)
+{
+    FILE *file = fopen(POLKIT_PAM, "re");
+    if (!file)
+        return;
+    char line[1024];
+    bool ours_seen = false;
+    while (fgets(line, sizeof(line), file)) {
+        char *rest = line;
+        const char *type = next_word(&rest);
+        if (!type || (strcmp(type, "auth") && strcmp(type, "-auth")))
+            continue;
+        const char *control = next_word(&rest);
+        const char *module = control ? next_word(&rest) : NULL;
+        if (!module)
+            break;
+        const char *slash = strrchr(module, '/');
+        const char *name = slash ? slash + 1 : module;
+        rest[strcspn(rest, "\n")] = '\0';
+
+        if (!ours_seen) {
+            ours_seen = !strcmp(name, OUR_MODULE);
+        } else if (!strcmp(name, "pam_exec.so") && strstr(rest, "omarchy-hw-laptop-closed")) {
+            stack->required |= strcmp(control, "[success=1 default=ignore]") != 0;
+            stack->lid_gate = true;
+            stack->rules++;
+        } else if (!strncmp(name, "pam_fprintd", 11) && !stack->module[0]) {
+            stack->required |= strcmp(control, "sufficient") != 0;
+            snprintf(stack->module, sizeof(stack->module), "%s%s", slash ? "" : MODULE_DIR, module);
+            snprintf(stack->args, sizeof(stack->args), "%s", rest);
+            stack->rules++;
+        } else {
+            stack->password_next = !strcmp(control, "include") && !strcmp(module, "system-auth");
+            break;
+        }
     }
+    fclose(file);
+}
 
-    struct ucred broker;
-    if (!socket_option(bridge, SO_PEERCRED, &broker, sizeof(broker)) || broker.uid != 0)
-        return false;
-
-    unsigned char request[5 + 32];
+/* Returns the connection once the broker has said it is asking the phone.
+ * NOT_ASKING lets the rest of the stack run as if we were absent; DIALOG_GONE
+ * means there is nobody left to run it for. */
+static int ask_phone(const struct agent *agent, const char *user)
+{
+    struct sockaddr_un addr = { .sun_family = AF_UNIX };
+    snprintf(addr.sun_path, sizeof(addr.sun_path), "%s", BROKER_SOCKET);
     size_t length = strnlen(user, 33);
     if (!length || length > 32)
-        return false;
-    uint32_t net_uid = htonl(uid);
+        return NOT_ASKING;
+    unsigned char request[5 + 32];
+    uint32_t net_uid = htonl(agent->cred.uid);
     memcpy(request, &net_uid, sizeof(net_uid));
     request[4] = (unsigned char)length;
     memcpy(request + 5, user, length);
-    size_t size = 5 + length;
-    size_t sent = 0;
-    while (sent < size && wait_bridge(req, bridge, POLLOUT)) {
-        ssize_t n = send(bridge, request + sent, size - sent, MSG_NOSIGNAL);
-        if (n < 0 && (errno == EINTR || errno == EAGAIN))
-            continue;
-        if (n <= 0)
-            return false;
-        sent += (size_t)n;
-    }
-    if (sent != size)
-        return false;
-    offer_password_switch(pamh, req);
 
-    while (wait_bridge(req, bridge, POLLIN)) {
-        unsigned char reply[2];
-        ssize_t n = recv(bridge, reply, sizeof(reply), 0);
-        if (n < 0 && (errno == EINTR || errno == EAGAIN))
-            continue;
-        return n == 1 && reply[0] == 0x01 && same_uid(req->pidfd, uid) &&
-               wait_bridge(req, -1, 0);
+    int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+    if (fd < 0)
+        return NOT_ASKING;
+    struct ucred broker;
+    if (connect(fd, (const struct sockaddr *)&addr, sizeof(addr)) < 0 ||
+        !socket_option(fd, SO_PEERCRED, &broker, sizeof(broker)) || broker.uid != BROKER_UID ||
+        send(fd, request, 5 + length, MSG_NOSIGNAL) != (ssize_t)(5 + length))
+        goto fail;
+
+    struct pollfd fds[] = {
+        { .fd = STDIN_FILENO, .events = POLLRDHUP },
+        { .fd = agent->pidfd, .events = POLLIN },
+        { .fd = fd, .events = POLLIN },
+    };
+    int ready;
+    do
+        ready = poll(fds, 3, 5000);
+    while (ready < 0 && errno == EINTR);
+    unsigned char reply;
+    if (ready > 0 && !fds[0].revents && !fds[1].revents &&
+        recv(fd, &reply, 1, 0) == 1 && reply == BROKER_ASKING)
+        return fd;
+fail:
+    close(fd);
+    return agent_gone(agent) ? DIALOG_GONE : NOT_ASKING;
+}
+
+static bool lid_closed(void)
+{
+    pid_t pid = fork();
+    if (pid == 0) {
+        /* The standard streams are the dialog's protocol. */
+        int null = open("/dev/null", O_RDWR);
+        if (null < 0 || dup2(null, STDIN_FILENO) < 0 || dup2(null, STDOUT_FILENO) < 0 ||
+            dup2(null, STDERR_FILENO) < 0)
+            _exit(127);
+        execl(LID_CLOSED, LID_CLOSED, (char *)NULL);
+        _exit(127);
     }
-    return false;
+    int status;
+    return pid > 0 && waitpid(pid, &status, 0) == pid && WIFEXITED(status) && !WEXITSTATUS(status);
+}
+
+/* Child: runs the stack's own fingerprint module, which talks to the dialog and
+ * offers its "Use password" button. */
+static void scan_finger(pam_handle_t *pamh, struct stack *stack, int out)
+{
+    unsigned char code = PAM_AUTHINFO_UNAVAIL;
+    if (!stack->lid_gate || !lid_closed()) {
+        const char *argv[16];
+        int argc = 0;
+        char *rest = stack->args, *word;
+        while (argc < 16 && (word = next_word(&rest)))
+            argv[argc++] = word;
+        void *module = dlopen(stack->module, RTLD_NOW);
+        int (*authenticate)(pam_handle_t *, int, int, const char **) = NULL;
+        if (module)
+            *(void **)&authenticate = dlsym(module, "pam_sm_authenticate");
+        if (authenticate)
+            code = (unsigned char)authenticate(pamh, 0, argc, argv);
+    }
+    if (write(out, &code, 1) != 1)
+        _exit(1);
+}
+
+/* Child: asks the dialog for the password and hands it to the parent. */
+static void read_password(pam_handle_t *pamh, int out)
+{
+    const void *item;
+    if (pam_get_item(pamh, PAM_CONV, &item) != PAM_SUCCESS || !item)
+        _exit(1);
+    const struct pam_conv *conv = item;
+    const struct pam_message message = { .msg_style = PAM_PROMPT_ECHO_OFF, .msg = "Password: " };
+    const struct pam_message *messages[] = { &message };
+    struct pam_response *response = NULL;
+    if (conv->conv(1, messages, &response, conv->appdata_ptr) != PAM_SUCCESS || !response || !response->resp)
+        _exit(1);
+    size_t size = strnlen(response->resp, PAM_MAX_RESP_SIZE - 1) + 1;
+    response->resp[size - 1] = '\0';
+    ssize_t written = write(out, response->resp, size); /* atomic below PIPE_BUF */
+    explicit_bzero(response->resp, size);
+    if (written != (ssize_t)size)
+        _exit(1);
+}
+
+/* Starts the fingerprint scan when stack is given, else the password prompt. */
+static bool start(struct child *child, pam_handle_t *pamh, struct stack *stack, int phone)
+{
+    int pipes[2];
+    if (pipe2(pipes, O_CLOEXEC) < 0)
+        return false;
+    pid_t parent = getpid();
+    pid_t pid = fork();
+    if (pid == 0) {
+        close(pipes[0]);
+        if (phone >= 0)
+            close(phone); /* so that closing ours alone ends the phone request */
+        if (prctl(PR_SET_PDEATHSIG, SIGKILL) < 0 || getppid() != parent)
+            _exit(1);
+        if (stack)
+            scan_finger(pamh, stack, pipes[1]);
+        else
+            read_password(pamh, pipes[1]);
+        _exit(0);
+    }
+    close(pipes[1]);
+    if (pid < 0) {
+        close(pipes[0]);
+        return false;
+    }
+    *child = (struct child){ .pid = pid, .result = pipes[0] };
+    return true;
+}
+
+static void stop(struct child *child)
+{
+    if (child->pid <= 0)
+        return;
+    kill(child->pid, SIGKILL);
+    while (waitpid(child->pid, NULL, 0) < 0 && errno == EINTR)
+        ;
+    close(child->result);
+    *child = (struct child){ .pid = -1, .result = -1 };
+}
+
+/* jump: the password result may pass the stack's fingerprint rules. */
+static int race(pam_handle_t *pamh, const struct agent *agent, int *phone, struct stack *stack, bool jump)
+{
+    struct child child = { .pid = -1, .result = -1 };
+    bool typing = !stack->module[0];
+    int result = PAM_IGNORE;
+    if (!start(&child, pamh, typing ? NULL : stack, *phone))
+        return PAM_IGNORE;
+
+    for (;;) {
+        struct pollfd fds[] = {
+            { .fd = STDIN_FILENO, .events = POLLRDHUP },
+            { .fd = agent->pidfd, .events = POLLIN },
+            { .fd = *phone, .events = POLLIN },
+            { .fd = child.result, .events = POLLIN },
+        };
+        if (poll(fds, 4, -1) < 0) {
+            if (errno == EINTR)
+                continue;
+            break;
+        }
+        /* The dialog went away. Cancelling wins over a simultaneous answer. */
+        if (fds[0].revents || fds[1].revents) {
+            result = PAM_ABORT;
+            break;
+        }
+        if (fds[2].revents) {
+            unsigned char reply;
+            if (recv(*phone, &reply, 1, 0) == 1 && reply == BROKER_APPROVED &&
+                same_uid(agent->pidfd, agent->cred.uid)) {
+                result = PAM_SUCCESS;
+                break;
+            }
+            close(*phone); /* the phone gave up; the local method continues */
+            *phone = -1;
+        }
+        if (!fds[3].revents)
+            continue;
+        if (!typing) {
+            unsigned char code;
+            if (read(child.result, &code, 1) == 1 && code == PAM_SUCCESS) {
+                result = PAM_SUCCESS;
+                break;
+            }
+            /* "Use password", no match, or no reader: the password, and still
+             * the phone. */
+            stop(&child);
+            typing = true;
+            if (!start(&child, pamh, NULL, *phone))
+                break;
+            continue;
+        }
+        char password[PAM_MAX_RESP_SIZE];
+        ssize_t n = read(child.result, password, sizeof(password));
+        if (n > 0 && password[n - 1] == '\0' &&
+            pam_set_item(pamh, PAM_AUTHTOK, password) == PAM_SUCCESS)
+            /* system-auth verifies it; jumping avoids a second scan first. */
+            result = jump ? PAM_CRED_INSUFFICIENT : PAM_IGNORE;
+        explicit_bzero(password, sizeof(password));
+        break;
+    }
+    stop(&child);
+    /* Nothing later in the stack should start for a dialog that has gone. */
+    return result == PAM_IGNORE && agent_gone(agent) ? PAM_ABORT : result;
 }
 
 PAM_EXTERN int pam_sm_authenticate(pam_handle_t *pamh, int flags, int argc, const char **argv)
 {
     (void)flags;
-    (void)argc;
-    (void)argv;
 
     const void *service, *user, *ruser;
-    struct request req = { .pidfd = -1 };
-    if (geteuid() != 0 ||
+    struct agent agent = { .pidfd = -1 };
+    if (geteuid() != MODULE_UID ||
         pam_get_item(pamh, PAM_SERVICE, &service) != PAM_SUCCESS || !service ||
         strcmp(service, "polkit-1") != 0 ||
         pam_get_item(pamh, PAM_USER, &user) != PAM_SUCCESS || !user ||
         pam_get_item(pamh, PAM_RUSER, &ruser) != PAM_SUCCESS ||
         (ruser && *(const char *)ruser && strcmp(user, ruser) != 0) ||
-        !agent_credentials(&req.agent))
+        !agent_credentials(&agent.cred))
         return PAM_IGNORE;
 
-    if (!socket_option(STDIN_FILENO, SO_PEERPIDFD, &req.pidfd, sizeof(req.pidfd)))
+    if (!socket_option(STDIN_FILENO, SO_PEERPIDFD, &agent.pidfd, sizeof(agent.pidfd)))
         return PAM_IGNORE;
 
     int result = PAM_IGNORE;
     struct passwd pwd, *found;
     char pwbuf[16384];
-    if (!same_uid(req.pidfd, req.agent.uid) ||
+    if (!same_uid(agent.pidfd, agent.cred.uid) ||
         getpwnam_r(user, &pwd, pwbuf, sizeof(pwbuf), &found) != 0 || !found ||
-        pwd.pw_uid != req.agent.uid)
+        pwd.pw_uid != agent.cred.uid)
         goto done;
 
-    if (clock_gettime(CLOCK_MONOTONIC, &req.deadline) != 0)
+    int skip = 0;
+    for (int i = 0; i < argc; i++)
+        if (!strncmp(argv[i], "skip=", 5))
+            skip = atoi(argv[i] + 5);
+    struct stack stack = { 0 };
+    read_stack(&stack);
+    /* A required fingerprint, or a password prompt that system-auth would not
+     * check next (a security key comes first), is not ours to race. */
+    if (stack.required || (!stack.module[0] && !stack.password_next))
         goto done;
-    req.deadline.tv_sec += DEADLINE_SECONDS;
-    int bridge = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
-    if (bridge >= 0) {
-        if (request_approval(pamh, &req, bridge, user))
-            result = PAM_SUCCESS;
-        close(bridge);
+
+    /* The host may ignore SIGCHLD, which would break waiting for children. */
+    struct sigaction reap = { .sa_handler = SIG_DFL }, previous;
+    if (sigaction(SIGCHLD, &reap, &previous) < 0)
+        goto done;
+    int phone = ask_phone(&agent, user);
+    if (phone == DIALOG_GONE)
+        result = PAM_ABORT;
+    else if (phone >= 0) {
+        result = race(pamh, &agent, &phone, &stack, skip > 0 && skip == stack.rules);
+        if (phone >= 0)
+            close(phone);
     }
+    sigaction(SIGCHLD, &previous, NULL);
 done:
-    if (req.bus)
-        sd_bus_flush_close_unref(req.bus);
-    close(req.pidfd);
+    close(agent.pidfd);
     return result;
 }
 

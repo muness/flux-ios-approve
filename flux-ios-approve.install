@@ -8,6 +8,10 @@ post_install() {
 post_upgrade() {
   systemctl daemon-reload
   systemctl try-restart flux-ios-approve.socket || true
+  # The Polkit rule changes between versions. A disabled setup stays disabled.
+  if grep -Eqs '^[[:space:]]*-?auth[[:space:]].*pam_flux_ios_approve\.so' /etc/pam.d/polkit-1; then
+    /usr/bin/flux-ios-approve enable || true
+  fi
 }
 
 pre_remove() {

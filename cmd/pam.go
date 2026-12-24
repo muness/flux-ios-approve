@@ -15,13 +15,14 @@ const (
 	sudoMarker   = "# flux-ios-approve: alert a disconnected iPhone before Flux asks it."
 	sudoRule     = "auth [default=ignore] pam_exec.so type=auth quiet quiet_log stdout seteuid /usr/lib/flux-ios-approve/sudo-hook"
 	polkitMarker = "# flux-ios-approve: approve with the iPhone."
-	polkitRule   = "-auth sufficient pam_flux_ios_approve.so"
+	polkitModule = "pam_flux_ios_approve.so"
 	copyMarker   = "# flux-ios-approve: copy of the vendor polkit-1 configuration."
 )
 
 var (
-	errNoFluxSudo  = errors.New("Flux sudo approval is not set up; run `sudo flux-cli approve setup`, then `sudo flux-ios-approve enable`")
-	errStockPolkit = errors.New("Flux already handles Polkit on this system")
+	errNoFluxSudo     = errors.New("Flux sudo approval is not set up; run `sudo flux-cli approve setup`, then `sudo flux-ios-approve enable`")
+	errStockPolkit    = errors.New("Flux already handles Polkit on this system")
+	errRequiredFinger = errors.New("polkit-1 requires the fingerprint rather than offering it, which the phone would bypass")
 )
 
 type pamPaths struct{ etc, vendor, backups string }
@@ -33,10 +34,45 @@ func isAuthRule(line string) bool {
 	return len(f) > 1 && (f[0] == "auth" || f[0] == "-auth")
 }
 
-// without removes exactly the lines this package adds.
-func without(config []byte, ours ...string) []string {
+// polkitRule is our line for a stack with skip fingerprint rules after it. A
+// password typed beside the phone jumps them, so the reader is not tried again.
+func polkitRule(skip int) string {
+	control, args := "success=done", ""
+	if skip > 0 {
+		control, args = fmt.Sprintf("success=done cred_insufficient=%d", skip), fmt.Sprintf(" skip=%d", skip)
+	}
+	return "-auth [" + control + " abort=die default=ignore] " + polkitModule + args
+}
+
+func isFingerprintRule(line string) bool {
+	return isAuthRule(line) && (strings.Contains(line, "pam_fprintd") || strings.Contains(line, "omarchy-hw-laptop-closed"))
+}
+
+// onlyAlternative reports whether a fingerprint rule is just another way in,
+// rather than one that the sign-in also requires.
+func onlyAlternative(line string) bool {
+	if strings.Contains(line, "pam_fprintd") {
+		return slices.Index(strings.Fields(line), "sufficient") == 1
+	}
+	return strings.Contains(line, "[success=1 default=ignore]")
+}
+
+func isPasswordRule(line string) bool {
+	f := strings.Fields(line)
+	return isAuthRule(line) && len(f) > 2 && f[1] == "include" && f[2] == "system-auth"
+}
+
+func sudoLine(line string) bool { return line == sudoMarker || line == sudoRule }
+
+// polkitLine matches any version of our rule, so that upgrades replace it.
+func polkitLine(line string) bool {
+	return line == polkitMarker || isAuthRule(line) && strings.Contains(line, polkitModule)
+}
+
+// without removes the lines this package adds.
+func without(config []byte, ours func(string) bool) []string {
 	return slices.DeleteFunc(strings.SplitAfter(string(config), "\n"), func(line string) bool {
-		return slices.Contains(ours, strings.TrimSuffix(line, "\n"))
+		return ours(strings.TrimSuffix(line, "\n"))
 	})
 }
 
@@ -50,7 +86,7 @@ func insert(lines []string, at int, marker, rule string) []byte {
 
 // addSudo puts the alert immediately ahead of Flux's approval rule.
 func addSudo(config []byte) ([]byte, error) {
-	lines := without(config, sudoMarker, sudoRule)
+	lines := without(config, sudoLine)
 	at := slices.IndexFunc(lines, func(l string) bool {
 		return isAuthRule(l) && slices.Contains(strings.Fields(l), fluxHelper)
 	})
@@ -60,25 +96,37 @@ func addSudo(config []byte) ([]byte, error) {
 	return insert(lines, at, sudoMarker, sudoRule), nil
 }
 
-// addPolkit puts the phone ahead of the other authentication rules.
+// addPolkit puts the phone ahead of the fingerprint rules, or of the password
+// rules when there are none, leaving a security key to go first.
 func addPolkit(config []byte) ([]byte, error) {
-	lines := without(config, polkitMarker, polkitRule)
-	at := -1
-	for i, l := range lines {
+	lines := without(config, polkitLine)
+	if slices.ContainsFunc(lines, func(l string) bool {
+		return isAuthRule(l) && slices.Contains(strings.Fields(l), fluxHelper)
+	}) {
+		return nil, errStockPolkit
+	}
+	if slices.ContainsFunc(lines, func(l string) bool { return isFingerprintRule(l) && !onlyAlternative(l) }) {
+		return nil, errRequiredFinger
+	}
+	at := slices.IndexFunc(lines, isFingerprintRule)
+	if at < 0 {
+		at = slices.IndexFunc(lines, isPasswordRule)
+	}
+	if at < 0 {
+		return nil, errors.New("polkit-1 has no fingerprint or system-auth rule to precede")
+	}
+	skip := 0
+	for _, l := range lines[at:] {
+		// Comments and other module types are not part of the auth chain.
 		if !isAuthRule(l) {
 			continue
 		}
-		if slices.Contains(strings.Fields(l), fluxHelper) {
-			return nil, errStockPolkit
+		if !isFingerprintRule(l) {
+			break
 		}
-		if at < 0 {
-			at = i
-		}
+		skip++
 	}
-	if at < 0 {
-		return nil, errors.New("polkit-1 has no auth rule to precede")
-	}
-	return insert(lines, at, polkitMarker, polkitRule), nil
+	return insert(lines, at, polkitMarker, polkitRule(skip)), nil
 }
 
 // replace atomically writes a PAM file, keeping the previous one for recovery.
@@ -161,7 +209,7 @@ func (p pamPaths) unedited(name string, data []byte) bool {
 // deleted so the vendor file applies again.
 func (p pamPaths) disable() error {
 	var errs []error
-	for name, ours := range map[string][]string{"sudo": {sudoMarker, sudoRule}, "polkit-1": {polkitMarker, polkitRule}} {
+	for name, ours := range map[string]func(string) bool{"sudo": sudoLine, "polkit-1": polkitLine} {
 		path := filepath.Join(p.etc, name)
 		old, err := os.ReadFile(path)
 		if errors.Is(err, os.ErrNotExist) {
@@ -171,7 +219,7 @@ func (p pamPaths) disable() error {
 			errs = append(errs, err)
 			continue
 		}
-		data := []byte(strings.Join(without(old, ours...), ""))
+		data := []byte(strings.Join(without(old, ours), ""))
 		if rest, copied := bytes.CutPrefix(data, []byte(copyMarker+"\n")); copied && p.unedited(name, rest) {
 			errs = append(errs, os.Remove(path))
 			continue
