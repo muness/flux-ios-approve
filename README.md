@@ -14,9 +14,20 @@ untested.
 Needs `omarchy-flux` 0.21.1 or later, a paired iPhone, and Flux approval set up
 (`sudo flux-cli approve setup`).
 
+On aarch64, download the package from the
+[latest release](https://github.com/muness/flux-ios-approve/releases/latest)
+and install it:
+
+    sudo pacman -U ./flux-ios-approve-*-aarch64.pkg.tar.xz
+
+Or build it (the only route on x86_64):
+
     git clone https://github.com/muness/flux-ios-approve
     cd flux-ios-approve
     makepkg -si
+
+Then:
+
     flux-ios-approve setup   # once: prints your alert topic
     flux-ios-approve test-alert
 

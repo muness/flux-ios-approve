@@ -1,7 +1,7 @@
 # Maintainer: Muness Castle
 pkgname=flux-ios-approve
-pkgver=0.1.0
-pkgrel=3
+pkgver=0.1.1
+pkgrel=1
 pkgdesc='Approve sudo and desktop prompts on your iPhone with stock Flux'
 arch=('aarch64' 'x86_64')
 url='https://github.com/muness/flux-ios-approve'
