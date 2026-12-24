@@ -25,7 +25,7 @@ func notify(mode string) error {
 	case "polkit":
 		alert = polkitAlert
 	default:
-		return errors.New("usage: flux-iphone-sidecar notify sudo|polkit")
+		return errors.New("usage: flux-ios-approve notify sudo|polkit")
 	}
 	return notifyAndWait(os.Stderr, alert)
 }

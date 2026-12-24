@@ -2,7 +2,7 @@
 Description=Flux iPhone approval for desktop prompts
 
 [Socket]
-ListenStream=/run/flux-iphone-approval.sock
+ListenStream=/run/flux-ios-approve.sock
 Accept=yes
 SocketMode=0600
 SocketUser=root

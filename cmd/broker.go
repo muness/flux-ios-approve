@@ -39,13 +39,13 @@ type account struct {
 func broker() {
 	switch err := runBroker(); {
 	case err == nil:
-		fmt.Fprintln(os.Stderr, "flux-iphone-sidecar: verified phone approval")
+		fmt.Fprintln(os.Stderr, "flux-ios-approve: verified phone approval")
 	case errors.Is(err, errSudoPending):
 		// sudo's desktop dialog falls through to the fingerprint or password.
 	case errors.Is(err, context.Canceled):
-		fmt.Fprintln(os.Stderr, "flux-iphone-sidecar: authentication cancelled")
+		fmt.Fprintln(os.Stderr, "flux-ios-approve: authentication cancelled")
 	default:
-		fmt.Fprintln(os.Stderr, "flux-iphone-sidecar: phone approval did not succeed:", err)
+		fmt.Fprintln(os.Stderr, "flux-ios-approve: phone approval did not succeed:", err)
 	}
 }
 

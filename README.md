@@ -1,4 +1,4 @@
-# flux-iphone-sidecar
+# flux-ios-approve
 
 Approve `sudo` and desktop (Polkit) prompts with Face ID on your iPhone, using
 stock [Flux](https://github.com/bjarneo/flux) on the computer and the phone.
@@ -11,12 +11,12 @@ Needs `omarchy-flux` 0.21.1 or later, a paired iPhone, and Flux approval set up
 (`sudo flux-cli approve setup`).
 
     makepkg -si
-    flux-iphone-sidecar setup   # once: prints your alert topic
-    flux-iphone-sidecar test-alert
+    flux-ios-approve setup   # once: prints your alert topic
+    flux-ios-approve test-alert
 
 Installing turns on both sudo and Polkit. Removing the package
-(`sudo pacman -R flux-iphone-sidecar`) takes its PAM lines out again.
-`flux-iphone-sidecar status` shows what is on.
+(`sudo pacman -R flux-ios-approve`) takes its PAM lines out again.
+`flux-ios-approve status` shows what is on.
 
 ## What to expect
 
@@ -31,4 +31,4 @@ Installing turns on both sudo and Polkit. Removing the package
 - The alert only reminds you. Approval is a signature from the enrolled phone,
   checked by Flux's own code against `/etc/flux/approve/`.
 - After `flux-cli approve disable` and `enable` or `setup`, run
-  `sudo flux-iphone-sidecar enable` to put the alert back ahead of Flux.
+  `sudo flux-ios-approve enable` to put the alert back ahead of Flux.

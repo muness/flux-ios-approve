@@ -3,7 +3,7 @@ Description=Verify a Flux iPhone approval for a desktop prompt
 
 [Service]
 Type=exec
-ExecStart=/usr/bin/flux-iphone-sidecar broker
+ExecStart=/usr/bin/flux-ios-approve broker
 StandardInput=socket
 StandardOutput=socket
 StandardError=journal

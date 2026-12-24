@@ -1,7 +1,7 @@
 /* "Use password" in the polkit dialog must end the phone wait at once, and only
  * for the token offered to that dialog. Run with DBUS_SYSTEM_BUS_ADDRESS set to
  * a private bus. */
-#include "pam_flux_iphone.c"
+#include "pam_flux_ios_approve.c"
 
 #include <stdarg.h>
 #include <stdlib.h>

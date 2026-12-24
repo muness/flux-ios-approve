@@ -1,0 +1,15 @@
+post_install() {
+  systemctl daemon-reload
+  # Reports anything it could not enable; the package stays installed.
+  /usr/bin/flux-ios-approve enable || true
+  echo '==> Phone alerts: run `flux-ios-approve setup` as yourself (once).'
+}
+
+post_upgrade() {
+  systemctl daemon-reload
+  systemctl try-restart flux-ios-approve.socket || true
+}
+
+pre_remove() {
+  /usr/bin/flux-ios-approve disable
+}

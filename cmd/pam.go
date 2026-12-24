@@ -12,21 +12,21 @@ import (
 )
 
 const (
-	sudoMarker   = "# flux-iphone-sidecar: alert a disconnected iPhone before Flux asks it."
-	sudoRule     = "auth [default=ignore] pam_exec.so type=auth quiet quiet_log stdout seteuid /usr/lib/flux-iphone-sidecar/sudo-hook"
-	polkitMarker = "# flux-iphone-sidecar: approve with the iPhone."
-	polkitRule   = "-auth sufficient pam_flux_iphone.so"
-	copyMarker   = "# flux-iphone-sidecar: copy of the vendor polkit-1 configuration."
+	sudoMarker   = "# flux-ios-approve: alert a disconnected iPhone before Flux asks it."
+	sudoRule     = "auth [default=ignore] pam_exec.so type=auth quiet quiet_log stdout seteuid /usr/lib/flux-ios-approve/sudo-hook"
+	polkitMarker = "# flux-ios-approve: approve with the iPhone."
+	polkitRule   = "-auth sufficient pam_flux_ios_approve.so"
+	copyMarker   = "# flux-ios-approve: copy of the vendor polkit-1 configuration."
 )
 
 var (
-	errNoFluxSudo  = errors.New("Flux sudo approval is not set up; run `sudo flux-cli approve setup`, then `sudo flux-iphone-sidecar enable`")
+	errNoFluxSudo  = errors.New("Flux sudo approval is not set up; run `sudo flux-cli approve setup`, then `sudo flux-ios-approve enable`")
 	errStockPolkit = errors.New("Flux already handles Polkit on this system")
 )
 
 type pamPaths struct{ etc, vendor, backups string }
 
-var systemPAM = pamPaths{"/etc/pam.d", "/usr/lib/pam.d", "/var/lib/flux-iphone-sidecar"}
+var systemPAM = pamPaths{"/etc/pam.d", "/usr/lib/pam.d", "/var/lib/flux-ios-approve"}
 
 func isAuthRule(line string) bool {
 	f := strings.Fields(line)

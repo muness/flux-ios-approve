@@ -26,7 +26,7 @@
 
 static const struct sockaddr_un broker_addr = {
     .sun_family = AF_UNIX,
-    .sun_path = "/run/flux-iphone-approval.sock",
+    .sun_path = "/run/flux-ios-approve.sock",
 };
 
 /* One authentication: the agent that asked, and its "Use password" control. */

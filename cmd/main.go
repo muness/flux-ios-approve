@@ -1,4 +1,4 @@
-// flux-iphone-sidecar adds iPhone approval for sudo and desktop prompts to a
+// flux-ios-approve adds iPhone approval for sudo and desktop prompts to a
 // stock Flux installation.
 package main
 
@@ -16,8 +16,8 @@ import (
 )
 
 const (
-	socketUnit = "flux-iphone-approval.socket"
-	usage      = "usage: flux-iphone-sidecar setup|test-alert|status|enable|disable"
+	socketUnit = "flux-ios-approve.socket"
+	usage      = "usage: flux-ios-approve setup|test-alert|status|enable|disable"
 )
 
 func main() {
@@ -41,7 +41,7 @@ func main() {
 		err = errors.New(usage)
 	}
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "flux-iphone-sidecar:", err)
+		fmt.Fprintln(os.Stderr, "flux-ios-approve:", err)
 		os.Exit(1)
 	}
 }
@@ -54,7 +54,7 @@ func systemctl(args ...string) error {
 
 func enable() error {
 	if os.Geteuid() != 0 {
-		return errors.New("run as root: sudo flux-iphone-sidecar enable")
+		return errors.New("run as root: sudo flux-ios-approve enable")
 	}
 	// The socket first: the Polkit rule must never point at nothing.
 	if err := systemctl("enable", "--now", socketUnit); err != nil {
@@ -65,7 +65,7 @@ func enable() error {
 
 func disable() error {
 	if os.Geteuid() != 0 {
-		return errors.New("run as root: sudo flux-iphone-sidecar disable")
+		return errors.New("run as root: sudo flux-ios-approve disable")
 	}
 	if err := systemPAM.disable(); err != nil {
 		return err

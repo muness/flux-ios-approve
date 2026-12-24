@@ -1,7 +1,7 @@
 # Maintainer: Muness Castle
-pkgname=flux-iphone-sidecar
+pkgname=flux-ios-approve
 pkgver=0.1.0
-pkgrel=2
+pkgrel=1
 pkgdesc='Approve sudo and desktop prompts on your iPhone with stock Flux'
 arch=('aarch64' 'x86_64')
 license=('MIT')
@@ -16,30 +16,30 @@ source=('flux::git+https://github.com/bjarneo/flux.git#commit=5471ba757ece5fa7e8
 sha256sums=('SKIP')
 
 prepare() {
-  rm -rf flux/sidecar
-  cp -r "$startdir/cmd" flux/sidecar
+  rm -rf flux/ios-approve
+  cp -r "$startdir/cmd" flux/ios-approve
 }
 
 build() {
   cd flux
-  CGO_ENABLED=0 go build -trimpath -o "$srcdir/$pkgname" ./sidecar
+  CGO_ENABLED=0 go build -trimpath -o "$srcdir/$pkgname" ./ios-approve
   local cflags=(-Wall -Wextra -Werror)
-  cc $CPPFLAGS $CFLAGS "${cflags[@]}" -fPIC -shared "$startdir/pam/pam_flux_iphone.c" \
-    -o "$srcdir/pam_flux_iphone.so" $LDFLAGS -Wl,-z,defs -lpam -lsystemd
+  cc $CPPFLAGS $CFLAGS "${cflags[@]}" -fPIC -shared "$startdir/pam/pam_flux_ios_approve.c" \
+    -o "$srcdir/pam_flux_ios_approve.so" $LDFLAGS -Wl,-z,defs -lpam -lsystemd
   # The test supplies its own libpam stubs.
   cc $CPPFLAGS $CFLAGS "${cflags[@]}" "$startdir/pam/switch_test.c" -o "$srcdir/switch_test" $LDFLAGS -lsystemd
 }
 
 check() {
-  (cd flux && go vet ./sidecar && go test ./sidecar)
+  (cd flux && go vet ./ios-approve && go test ./ios-approve)
   dbus-run-session -- sh -c 'DBUS_SYSTEM_BUS_ADDRESS=$DBUS_SESSION_BUS_ADDRESS "$1"' sh "$srcdir/switch_test"
 }
 
 package() {
   install -Dm755 $pkgname -t "$pkgdir/usr/bin"
   install -Dm755 "$startdir/pam/sudo-hook" -t "$pkgdir/usr/lib/$pkgname"
-  install -Dm755 pam_flux_iphone.so -t "$pkgdir/usr/lib/security"
-  install -Dm644 "$startdir/systemd/flux-iphone-approval.socket" "$startdir/systemd/flux-iphone-approval@.service" \
+  install -Dm755 pam_flux_ios_approve.so -t "$pkgdir/usr/lib/security"
+  install -Dm644 "$startdir/systemd/flux-ios-approve.socket" "$startdir/systemd/flux-ios-approve@.service" \
     -t "$pkgdir/usr/lib/systemd/system"
   install -Dm644 "$startdir/LICENSE" -t "$pkgdir/usr/share/licenses/$pkgname"
   install -Dm644 "$startdir/README.md" -t "$pkgdir/usr/share/doc/$pkgname"
