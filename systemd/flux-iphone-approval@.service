@@ -1,0 +1,18 @@
+[Unit]
+Description=Verify a Flux iPhone approval for a desktop prompt
+
+[Service]
+Type=exec
+ExecStart=/usr/bin/flux-iphone-sidecar broker
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+RuntimeMaxSec=58s
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes

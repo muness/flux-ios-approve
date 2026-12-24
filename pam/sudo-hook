@@ -1,0 +1,14 @@
+#!/usr/bin/bash -p
+# Run by pam_exec for sudo, ahead of Flux's approval. It only alerts the phone
+# and waits for it to connect; its PAM rule ignores the result either way.
+set -u
+[[ ${PAM_TYPE-} == auth && ${PAM_SERVICE-} == sudo && -z ${PAM_RHOST-} && $EUID == 0 ]] || exit 0
+[[ ${PAM_USER-} =~ ^[a-z_][a-z0-9_-]{0,31}$ && $PAM_USER == "${PAM_RUSER-}" ]] || exit 0
+[[ -f /etc/flux/approve/$PAM_USER.pub ]] || exit 0
+[[ $(/usr/bin/readlink -- "/proc/$PPID/exe") == /usr/bin/sudo ]] || exit 0
+tty=${PAM_TTY-}
+[[ ${tty#/dev/} =~ ^pts/[0-9]+$ ]] || exit 0
+uid=$(/usr/bin/id -u -- "$PAM_USER") && gid=$(/usr/bin/id -g -- "$PAM_USER") && ((uid > 0)) || exit 0
+exec /usr/bin/setpriv --reset-env --reuid="$uid" --regid="$gid" --clear-groups \
+    --no-new-privs --pdeathsig=TERM -- \
+    /usr/bin/timeout --kill-after=1s 31s /usr/bin/flux-iphone-sidecar notify sudo 2>&1

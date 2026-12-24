@@ -1,0 +1,15 @@
+post_install() {
+  systemctl daemon-reload
+  # Reports anything it could not enable; the package stays installed.
+  /usr/bin/flux-iphone-sidecar enable || true
+  echo '==> Phone alerts: run `flux-iphone-sidecar setup` as yourself (once).'
+}
+
+post_upgrade() {
+  systemctl daemon-reload
+  systemctl try-restart flux-iphone-approval.socket || true
+}
+
+pre_remove() {
+  /usr/bin/flux-iphone-sidecar disable
+}
