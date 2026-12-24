@@ -23,6 +23,9 @@ func notify(mode string) error {
 	var alert ntfyAlert
 	switch mode {
 	case "sudo":
+		if u, err := user.Current(); err == nil && fingerEnrolled(context.Background(), u.Username) && atDesk(context.Background()) {
+			return nil
+		}
 		alert = sudoAlert
 	case "polkit":
 		alert = polkitAlert

@@ -29,7 +29,10 @@ const (
 	fluxHelper    = "/usr/lib/flux/flux-approve"
 )
 
-var errSudoPending = errors.New("sudo is already asking the phone")
+var (
+	errSudoPending = errors.New("sudo is already asking the phone")
+	errAtDesk      = errors.New("the user is at the computer")
+)
 
 type account struct {
 	uid  uint32
@@ -40,8 +43,8 @@ func broker() {
 	switch err := runBroker(); {
 	case err == nil:
 		fmt.Fprintln(os.Stderr, "flux-ios-approve: verified phone approval")
-	case errors.Is(err, errSudoPending):
-		// sudo's desktop dialog falls through to the fingerprint or password.
+	case errors.Is(err, errSudoPending), errors.Is(err, errAtDesk):
+		// The prompt falls through to the fingerprint or password.
 	case errors.Is(err, context.Canceled):
 		fmt.Fprintln(os.Stderr, "flux-ios-approve: authentication cancelled")
 	default:
@@ -88,9 +91,8 @@ func sudoApproving(proc, name string) bool {
 	return false
 }
 
-// wake runs the notifier as the requesting user. It is best effort: without a
-// connected phone the approval below fails and PAM moves on.
-func wake(ctx context.Context, name string) error {
+// asUser runs this program with args as the requesting user.
+func asUser(ctx context.Context, name string, args ...string) error {
 	u, err := user.Lookup(name)
 	if err != nil {
 		return err
@@ -101,9 +103,7 @@ func wake(ctx context.Context, name string) error {
 	if err := errors.Join(uidErr, gidErr, selfErr); err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(ctx, wakeLimit)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, self, "notify", "polkit")
+	cmd := exec.CommandContext(ctx, self, args...)
 	cmd.Env = []string{"HOME=" + u.HomeDir, "USER=" + u.Username, "LOGNAME=" + u.Username, "PATH=/usr/bin"}
 	cmd.Dir = "/"
 	cmd.Stderr = os.Stderr
@@ -112,6 +112,14 @@ func wake(ctx context.Context, name string) error {
 		Pdeathsig:  syscall.SIGTERM,
 	}
 	return cmd.Run()
+}
+
+// wake alerts the phone and waits for it. It is best effort: without a
+// connected phone the approval below fails and PAM moves on.
+func wake(ctx context.Context, name string) error {
+	ctx, cancel := context.WithTimeout(ctx, wakeLimit)
+	defer cancel()
+	return asUser(ctx, name, "notify", "polkit")
 }
 
 // The native PAM module authenticates the account against the desktop agent's
@@ -171,6 +179,10 @@ func authenticate(ctx context.Context, who account) error {
 	}
 	if sudoApproving("/proc", local.Name) {
 		return errSudoPending
+	}
+	// The enrollment is read as root, which fprintd always answers.
+	if fingerEnrolled(ctx, local.Name) && asUser(ctx, local.Name, "at-desk") == nil {
+		return errAtDesk
 	}
 	if err := wake(ctx, local.Name); err != nil && ctx.Err() != nil {
 		return ctx.Err()

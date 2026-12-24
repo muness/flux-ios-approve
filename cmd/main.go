@@ -25,6 +25,10 @@ func main() {
 	switch args := os.Args[1:]; {
 	case len(args) == 1 && args[0] == "broker":
 		broker()
+	case len(args) == 1 && args[0] == "at-desk":
+		if !atDesk(context.Background()) {
+			os.Exit(1)
+		}
 	case len(args) == 2 && args[0] == "notify":
 		err = notify(args[1])
 	case len(args) == 1 && args[0] == "setup":
