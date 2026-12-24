@@ -4,6 +4,7 @@ pkgver=0.1.0
 pkgrel=1
 pkgdesc='Approve sudo and desktop prompts on your iPhone with stock Flux'
 arch=('aarch64' 'x86_64')
+url='https://github.com/muness/flux-ios-approve'
 license=('MIT')
 depends=('omarchy-flux>=0.21.1' 'pam' 'polkit' 'systemd' 'systemd-libs' 'util-linux' 'coreutils' 'bash')
 makedepends=('git' 'go')
