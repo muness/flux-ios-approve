@@ -24,6 +24,16 @@ Installing turns on both sudo and Polkit. Removing the package
 (`sudo pacman -R flux-ios-approve`) takes its PAM lines out again.
 `flux-ios-approve status` shows what is on.
 
+## Away from home
+
+With Tailscale on the computer and the phone, give Flux the phone's name there:
+
+    flux-cli --device "iPhone" addresses add <tailscale-name>
+
+While it waits, this add-on asks Flux to connect to that address every few
+seconds. The same 30-second wait applies. This has not been tried away from
+home yet.
+
 ## What to expect
 
 - **sudo**: with the phone disconnected, sudo alerts it and waits up to 30
@@ -34,8 +44,6 @@ Installing turns on both sudo and Polkit. Removing the package
   offers "Use password" to skip the wait; Esc cancels the prompt.
 - **The phone does not show what a desktop prompt is for.** It says only
   `polkit-1`. Approve only when the dialog on the computer is one you expect.
-- **Away from home over Tailscale, approvals usually time out**: Flux retries
-  the phone too rarely for the 30-second wait.
 - The alert only reminds you. Approval is a signature from the enrolled phone,
   checked by Flux's own code against `/etc/flux/approve/`.
 - After `flux-cli approve disable` and `enable` or `setup`, run

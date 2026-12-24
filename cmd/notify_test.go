@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -19,10 +20,11 @@ import (
 )
 
 type phoneState struct {
-	ID     string `json:"id"`
-	App    string `json:"app"`
-	Paired bool   `json:"paired"`
-	Online bool   `json:"online"`
+	ID        string   `json:"id"`
+	App       string   `json:"app"`
+	Paired    bool     `json:"paired"`
+	Online    bool     `json:"online"`
+	Addresses []string `json:"addresses"`
 }
 
 type phoneFixture struct {
@@ -96,6 +98,70 @@ func TestWaitForEnrolledPhone(t *testing.T) {
 				t.Errorf("sent %d alerts, want %d", alerts, tt.wantAlerts)
 			}
 		})
+	}
+}
+
+// remoteDevice is reachable only through its extra address, and only from the
+// second attempt: the first comes before Flux is open on it.
+type remoteDevice struct {
+	mu    sync.Mutex
+	send  func(string, any)
+	dials int
+}
+
+func (d *remoteDevice) state(online bool) map[string]any {
+	return map[string]any{"devices": []phoneState{{ID: "enrolled", App: "ios", Paired: true, Online: online, Addresses: []string{"ipad-mini"}}}}
+}
+
+func (d *remoteDevice) Call(_ context.Context, method string, raw json.RawMessage) (any, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	switch method {
+	case "state":
+		return d.state(false), nil
+	case "pair.address":
+		var p struct {
+			Address string `json:"address"`
+		}
+		if err := json.Unmarshal(raw, &p); err != nil || p.Address != "ipad-mini" {
+			return nil, fmt.Errorf("unreachable address: %s", raw)
+		}
+		if d.dials++; d.dials < 2 {
+			return nil, errors.New("Flux is not open yet")
+		}
+		d.send("state", d.state(true))
+		return map[string]any{}, nil
+	}
+	return nil, fmt.Errorf("unexpected method: %s", method)
+}
+
+func (d *remoteDevice) Subscribe(send func(string, any)) func() {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.send = send
+	send("state", d.state(false))
+	return func() {}
+}
+
+func TestDialsExtraAddressUntilTheDeviceConnects(t *testing.T) {
+	defer func(every time.Duration) { dialEvery = every }(dialEvery)
+	dialEvery = 10 * time.Millisecond
+	path := filepath.Join(t.TempDir(), "s")
+	ln, err := net.Listen("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() { _ = ipc.Serve(t.Context(), ln, &remoteDevice{}) }()
+	c, err := ipc.Dial(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	if err := waitForPhone(ctx, c, "enrolled", io.Discard, func(context.Context) error { return nil }); err != nil {
+		t.Fatal(err)
 	}
 }
 

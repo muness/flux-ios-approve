@@ -17,6 +17,8 @@ import (
 
 const waitTime = 30 * time.Second
 
+var dialEvery = 3 * time.Second
+
 func notify(mode string) error {
 	var alert ntfyAlert
 	switch mode {
@@ -54,11 +56,43 @@ func notifyAndWait(out io.Writer, alert ntfyAlert) error {
 
 type snapshot struct {
 	Devices []struct {
-		ID     string `json:"id"`
-		App    string `json:"app"`
-		Paired bool   `json:"paired"`
-		Online bool   `json:"online"`
+		ID        string   `json:"id"`
+		App       string   `json:"app"`
+		Paired    bool     `json:"paired"`
+		Online    bool     `json:"online"`
+		Addresses []string `json:"addresses"`
 	} `json:"devices"`
+}
+
+func (s snapshot) addresses(id string) []string {
+	for _, d := range s.Devices {
+		if d.ID == id {
+			return d.Addresses
+		}
+	}
+	return nil
+}
+
+// dialWhileWaiting asks fluxd to connect to the device's extra addresses.
+// Discovery does not cross a VPN such as Tailscale, so fluxd would otherwise
+// find a device there only at its next retry, up to minutes away.
+func dialWhileWaiting(ctx context.Context, c *ipc.Client, addresses []string) {
+	if len(addresses) == 0 {
+		return
+	}
+	tick := time.NewTicker(dialEvery)
+	defer tick.Stop()
+	for {
+		for _, address := range addresses {
+			// Fails until Flux is open on the device; the next round retries.
+			_ = c.Call("pair.address", map[string]string{"address": address}, nil)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		}
+	}
 }
 
 func (s snapshot) online(id string) (bool, error) {
@@ -96,6 +130,9 @@ func waitForPhone(ctx context.Context, c *ipc.Client, id string, out io.Writer, 
 	if err := c.Call("subscribe", nil, nil); err != nil {
 		return errors.New("cannot watch Flux device state")
 	}
+	dialing, stopDialing := context.WithCancel(ctx)
+	defer stopDialing()
+	go dialWhileWaiting(dialing, c, state.addresses(id))
 	for {
 		select {
 		case <-ctx.Done():
