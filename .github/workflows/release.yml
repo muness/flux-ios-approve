@@ -25,7 +25,7 @@ jobs:
     steps:
       - name: Install build dependencies
         run: |
-          pacman -Syu --noconfirm --needed git go pam
+          pacman --disable-sandbox -Syu --noconfirm --needed git go pam
 
       - name: Check out repository
         uses: actions/checkout@v4
