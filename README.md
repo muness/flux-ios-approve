@@ -52,18 +52,7 @@ verified yet.
 
 Run each command as your regular user unless it starts with `sudo`.
 
-### 1. Keep a root shell open
-
-These steps edit `/etc/pam.d/sudo` and `/etc/pam.d/polkit-1`. Open a second
-terminal, run `sudo -i`, and leave it open until step 7 succeeds. If `sudo` or
-desktop password prompts stop working, revert from that root shell:
-
-```sh
-flux-ios-approve disable     # after step 5 installs the package
-flux-cli approve disable     # turns off Flux approval
-```
-
-### 2. Install Flux on the computer
+### 1. Install Flux on the computer
 
 ```sh
 yay -S omarchy-flux
@@ -72,7 +61,7 @@ flux-cli setup
 
 Verify that `flux-cli doctor` reports no errors.
 
-### 3. Install Flux and ntfy on the iPhone
+### 2. Install Flux and ntfy on the iPhone
 
 **Flux for iPhone is not in the App Store.**
 
@@ -87,6 +76,18 @@ Install the same Flux version on both computer and phone. With a free Apple ID,
 refresh the app in SideStore every 7 days.
 
 Also install the free [ntfy app](https://apps.apple.com/app/ntfy/id1625396347).
+
+### 3. Keep a root shell open
+
+Steps 4 and 5 edit `/etc/pam.d/sudo` and `/etc/pam.d/polkit-1`. Before
+continuing, open a second terminal, run `sudo -i`, and leave it open until
+step 7 succeeds. If `sudo` or desktop password prompts stop working, revert
+from that root shell:
+
+```sh
+flux-ios-approve disable     # after step 5 installs the package
+flux-cli approve disable     # turns off Flux approval
+```
 
 ### 4. Pair and enroll the phone
 
@@ -181,20 +182,20 @@ alert topic:     true
    `journalctl -t flux-ios-approve -n 1` should say `verified phone approval`.
 2. Run `pkexec true` and `sudo -k; sudo true` again using your fingerprint or
    password.
-3. Close the root shell from step 1.
+3. Close the root shell from step 3.
 
 ## Notes for coding agents
 
-- **Human-only steps:** step 1, all iPhone steps, pairing and enrolling, every
-  command that prompts for authentication (`sudo`, `yay`, `makepkg -si`), and
-  `flux-ios-approve setup`.
+- **Human-only steps:** step 2 (iPhone), step 3 (root shell), pairing and
+  enrolling, every command that prompts for authentication (`sudo`, `yay`,
+  `makepkg -si`), and `flux-ios-approve setup`.
 - **Do not run `flux-ios-approve setup`** or ask the user to paste its output;
   it contains the private ntfy topic URL.
 - **Safe for an agent to run:** `flux-cli doctor`, `flux-cli status`,
   `flux-ios-approve status`, and `flux-ios-approve test-alert`.
 - **Do not edit `/etc/pam.d` directly.** Use `flux-cli approve` and
   `flux-ios-approve`.
-- If a check fails, stop, have the user run the `disable` commands from step 1,
+- If a check fails, stop, have the user run the `disable` commands from step 3,
   and report what failed.
 
 ## How prompts behave
