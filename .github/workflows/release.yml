@@ -1,0 +1,87 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runs_on: ubuntu-latest
+            container: archlinux:base-devel
+          - arch: aarch64
+            runs_on: ubuntu-24.04-arm
+            container: menci/archlinuxarm:base-devel
+    runs-on: ${{ matrix.runs_on }}
+    container: ${{ matrix.container }}
+    steps:
+      - name: Install build dependencies
+        run: |
+          pacman -Syu --noconfirm --needed git go pam
+
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Build and test Arch package
+        run: |
+          useradd -m builder
+          work=$(mktemp -d /tmp/pkgbuild.XXXXXX)
+          cp -a . "$work/"
+          chown -R builder:builder "$work"
+          runuser -u builder -- bash -c 'cd "$1" && PKGEXT=".pkg.tar.zst" makepkg --noconfirm --nodeps' bash "$work"
+          mkdir -p dist
+          cp "$work"/flux-ios-approve-*.pkg.tar.zst dist/
+          ls -la dist/
+
+      - name: Upload package artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: pkg-${{ matrix.arch }}
+          path: dist/*.pkg.tar.zst
+          if-no-files-found: error
+
+  release:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download built packages
+        uses: actions/download-artifact@v4
+        with:
+          pattern: pkg-*
+          path: release
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS
+        run: |
+          cd release
+          sha256sum -- *.pkg.tar.zst > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          {
+            echo "Prebuilt Arch Linux packages for \`aarch64\` and \`x86_64\`."
+            echo
+            echo "## Checksums (SHA256)"
+            echo
+            echo '```'
+            cat release/SHA256SUMS
+            echo '```'
+          } > release-notes.md
+          gh release create "$TAG" release/* \
+            --title "flux-ios-approve $TAG" \
+            --notes-file release-notes.md

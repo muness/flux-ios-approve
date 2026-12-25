@@ -1,6 +1,6 @@
 # Maintainer: Muness Castle
 pkgname=flux-ios-approve
-pkgver=0.1.2
+pkgver=0.1.3
 pkgrel=1
 pkgdesc='Approve sudo and desktop prompts on your iPhone with stock Flux'
 arch=('aarch64' 'x86_64')
@@ -10,9 +10,9 @@ depends=('omarchy-flux>=0.21.1' 'pam' 'polkit' 'systemd' 'util-linux' 'coreutils
 makedepends=('git' 'go')
 options=('!debug')
 install=$pkgname.install
-# Built inside the Flux v0.21.1 module so phone signatures are verified by
+# Built inside the Flux v0.22.0 module so phone signatures are verified by
 # exactly the code the installed Flux uses.
-source=('flux::git+https://github.com/bjarneo/flux.git#commit=5471ba757ece5fa7e862ae8a2d9072bd4e0ac978')
+source=('flux::git+https://github.com/bjarneo/flux.git#commit=80c556d3b9244893f414ac9e9256edc2601183e7')
 sha256sums=('SKIP')
 
 prepare() {

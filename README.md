@@ -50,10 +50,8 @@ flowchart LR
 ```
 
 **Tested on:** one Apple Silicon (`aarch64`) laptop running Omarchy, Flux
-0.21.1, and a Face ID iPhone.  
-**Untested on:** `x86_64`, plain Arch, iPad, and Touch ID iPhones. Flux 0.22.0
-does not change the approval code, but phone approval on 0.22.0 has not been
-verified yet.
+0.21.1 and 0.22.0, and a Face ID iPhone.  
+**Untested on:** `x86_64`, plain Arch, iPad, and Touch ID iPhones.
 
 ## Requirements
 
@@ -136,18 +134,19 @@ and step 5 adds it.
 
 ### 5. Install `flux-ios-approve`
 
-On `aarch64` (check with `uname -m`), install the prebuilt package from the
-latest release:
+Install the prebuilt package (`aarch64` or `x86_64`) from the latest release:
 
 ```sh
+arch=$(uname -m)
 cd "$(mktemp -d)" &&
 curl -fsSL https://api.github.com/repos/muness/flux-ios-approve/releases/latest |
-  jq -r '.assets[].browser_download_url' | xargs -n1 curl -fsSLO &&
-sha256sum -c SHA256SUMS &&
-sudo pacman -U ./flux-ios-approve-*.pkg.tar.xz
+  jq -r --arg a "$arch" '.assets[] | select(.name == "SHA256SUMS" or (.name | endswith("-\($a).pkg.tar.zst"))) | .browser_download_url' |
+  xargs -n1 curl -fsSLO &&
+sha256sum --ignore-missing -c SHA256SUMS &&
+sudo pacman -U ./flux-ios-approve-*-"$arch".pkg.tar.zst
 ```
 
-On `x86_64`, or to build from source:
+Or build from source:
 
 ```sh
 sudo pacman -S --needed base-devel git
