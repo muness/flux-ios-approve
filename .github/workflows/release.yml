@@ -83,5 +83,6 @@ jobs:
             echo '```'
           } > release-notes.md
           gh release create "$TAG" release/* \
+            --repo "$GITHUB_REPOSITORY" \
             --title "flux-ios-approve $TAG" \
             --notes-file release-notes.md
