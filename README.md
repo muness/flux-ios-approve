@@ -35,6 +35,20 @@ open and connected. On iPhone + Omarchy, two things are still missing:
 - On Tailscale, asks Flux to reconnect to your phone's Tailscale address every
   few seconds while waiting.
 
+```mermaid
+flowchart LR
+    Prompt["sudo / desktop prompt<br/>(Polkit)"] --> PAM["PAM<br/>(pam_flux_ios_approve)"]
+
+    PAM --> Local["Fingerprint / Password<br/>(parallel; first wins)"]
+    PAM --> Broker["flux-ios-approve broker<br/>(root socket service)"]
+
+    Broker -.->|"if phone offline<br/>(wake reminder only)"| Ntfy["ntfy.sh"]
+    Ntfy -.->|"tap → Open Flux<br/>iOS Shortcut"| Phone
+
+    Broker <-->|"challenge & verify<br/>(stock Flux)"| Flux["fluxd"]
+    Flux <-->|"Face ID signature<br/>(LAN or Tailscale)"| Phone["iPhone<br/>(stock Flux)"]
+```
+
 **Tested on:** one Apple Silicon (`aarch64`) laptop running Omarchy, Flux
 0.21.1, and a Face ID iPhone.  
 **Untested on:** `x86_64`, plain Arch, iPad, and Touch ID iPhones. Flux 0.22.0
