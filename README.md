@@ -1,205 +1,270 @@
 # flux-ios-approve
 
-Approve `sudo` and desktop (Polkit) prompts with Face ID on your iPhone, using
-stock [Flux](https://github.com/bjarneo/flux) on the computer and the phone.
-Each prompt takes the iPhone, the computer's fingerprint reader, or your
-password. If the phone is not connected, an [ntfy](https://ntfy.sh)
-notification asks you to open Flux.
+An unofficial add-on for [Flux](https://github.com/bjarneo/flux) that lets you
+approve `sudo` and desktop (Polkit) prompts on Omarchy Linux from an iPhone,
+using Face ID alongside your computer's fingerprint reader and password.
 
-This is an unofficial add-on, not part of Flux. It has been tried on one Apple
-Silicon laptop (aarch64) running Omarchy, with Flux 0.21.1 and an iPhone with
-Face ID. x86_64, plain Arch, iPad and iPhones with Touch ID are untested.
+## What is Flux, and what does this add?
 
-## What you need
+[Flux](https://bjarneo.github.io/flux/) ([GitHub](https://github.com/bjarneo/flux)
+· [docs](https://github.com/bjarneo/flux/blob/master/docs/README.md)
+· [iOS guide](https://github.com/bjarneo/flux/blob/master/docs/ios.md)
+· [approvals guide](https://github.com/bjarneo/flux/blob/master/docs/approvals.md))
+connects an Omarchy Linux desktop to an Android phone, iPhone, or Mac over your
+local network or Tailscale for file transfer, clipboard sync, notifications,
+media control, and phone-based `sudo` approval.
+
+Stock Flux already approves `sudo` from an enrolled iPhone when the Flux app is
+open and connected. On iPhone + Omarchy, two things are still missing:
+
+- **iOS suspends background connections.** When your phone is locked or Flux is
+  in the background, `sudo` times out because Flux runs no push server to wake
+  the app.
+- **Desktop prompts (Polkit / `pkexec`) do not work.** Polkit's authentication
+  helper runs inside a sandbox with no network or home-directory access, so
+  stock Flux refuses `polkit-1`.
+
+`flux-ios-approve` closes both gaps without modifying Flux:
+
+- Sends a wake alert through [ntfy.sh](https://ntfy.sh) when your enrolled phone
+  is disconnected. Tapping the alert runs an iOS Shortcut that opens Flux so you
+  can approve the request.
+- Bridges Polkit to a root socket-activated broker that verifies the phone's
+  signature using Flux's own approval code, while keeping fingerprint and
+  password auth live on the same prompt.
+- On Tailscale, asks Flux to reconnect to your phone's Tailscale address every
+  few seconds while waiting.
+
+**Tested on:** one Apple Silicon (`aarch64`) laptop running Omarchy, Flux
+0.21.1, and a Face ID iPhone.  
+**Untested on:** `x86_64`, plain Arch, iPad, and Touch ID iPhones. Flux 0.22.0
+does not change the approval code, but phone approval on 0.22.0 has not been
+verified yet.
+
+## Requirements
 
 - Omarchy (Hyprland).
 - An iPhone with a passcode, an Apple ID, and a USB cable.
-- Someone at the computer and the phone. Signing in, pairing and enrolling
-  cannot be done for you.
+- Direct access to both devices: you must pair, enroll, and approve prompts
+  yourself.
 
 ## Install
 
-Run every command as your own user in a terminal, unless it starts with `sudo`.
+Run each command as your regular user unless it starts with `sudo`.
 
-### 1. Keep a way back
+### 1. Keep a root shell open
 
-These steps change how you sign in. Open a second terminal, run `sudo -i`, and
-leave it open until step 7 passes. If signing in misbehaves, run this there:
+These steps edit `/etc/pam.d/sudo` and `/etc/pam.d/polkit-1`. Open a second
+terminal, run `sudo -i`, and leave it open until step 7 succeeds. If `sudo` or
+desktop password prompts stop working, revert from that root shell:
 
-    flux-ios-approve disable     # once step 5 has installed it
-    flux-cli approve disable     # turns Flux approval off
+```sh
+flux-ios-approve disable     # after step 5 installs the package
+flux-cli approve disable     # turns off Flux approval
+```
 
 ### 2. Install Flux on the computer
 
-    yay -S omarchy-flux
-    flux-cli setup
+```sh
+yay -S omarchy-flux
+flux-cli setup
+```
 
-Check: `flux-cli doctor` reports no problems.
+Verify that `flux-cli doctor` reports no errors.
 
-### 3. Install Flux on the iPhone
+### 3. Install Flux and ntfy on the iPhone
 
-**Flux for iPhone is not in the App Store.** From Linux, follow
-[SideStore's install guide](https://docs.sidestore.io/docs/installation/prerequisites)
-(it uses the iloader app and a USB cable, and ends with Developer Mode on). Then
-download `flux-ios-*.ipa` from
-[Flux's releases](https://github.com/bjarneo/flux/releases) on the iPhone and
-install it from SideStore's **My Apps** with **+**. Xcode on a Mac works too
-([Flux's iPhone guide](https://github.com/bjarneo/flux/blob/master/docs/ios.md)).
-With a free Apple ID the app must be refreshed every 7 days.
+**Flux for iPhone is not in the App Store.**
 
-Use the same Flux version on both. This add-on has been tried with 0.21.1;
-0.22.0 does not change the approval code but has not been tried.
+- From Linux, follow [SideStore's install guide](https://docs.sidestore.io/docs/installation/prerequisites)
+  (uses `iloader` and a USB cable, and enables Developer Mode). Then download
+  `flux-ios-*.ipa` from [Flux's releases](https://github.com/bjarneo/flux/releases)
+  on your iPhone and install it from SideStore's **My Apps** tab with **+**.
+- From a Mac, you can build and install it with Xcode instead (see
+  [Flux's iOS guide](https://github.com/bjarneo/flux/blob/master/docs/ios.md)).
+
+Install the same Flux version on both computer and phone. With a free Apple ID,
+refresh the app in SideStore every 7 days.
 
 Also install the free [ntfy app](https://apps.apple.com/app/ntfy/id1625396347).
 
-### 4. Pair, then turn on approval
+### 4. Pair and enroll the phone
 
-If you want to use a fingerprint reader, set it up first, with
-`omarchy-setup-security-fingerprint`, and check it with `fprintd-verify`.
+If you use a fingerprint reader, set it up before Flux approval with
+`omarchy-setup-security-fingerprint`, and confirm it works with
+`fprintd-verify`.
 
-With the phone on the same network as the computer and Flux open on it (allow
-local network access when iOS asks):
+Put the phone on the same network as the computer, open Flux on the phone, and
+allow local network access when iOS asks. Then run:
 
-    flux-cli status          # find your phone's name
-    flux-cli pair <name>
+```sh
+flux-cli status          # find your phone's device name
+flux-cli pair <name>
+```
 
-Accept on the phone only if it shows the same 16-character key. `flux-cli status`
-should now show the phone as connected and paired. Then:
+Accept on the phone only if both screens show the same 16-character key.
+Confirm `flux-cli status` lists the phone as connected and paired, then enroll
+it for approvals:
 
-    sudo flux-cli approve setup
+```sh
+sudo flux-cli approve setup
+```
 
-Tap **Enroll** on the phone, confirm with Face ID, and type the 16-character key
-code from the phone into the terminal.
+Tap **Enroll** on the phone, confirm with Face ID, and enter the 16-character
+key code from the phone in your terminal.
 
-Check: run `sudo -k; sudo true` and approve **on the phone**, without touching
-the reader or typing a password. `flux-cli approve status` will also say that
-`polkit-1 cannot ask the phone`. That is stock Flux; the next step covers it.
+Verify with `sudo -k; sudo true` and approve **on the phone** without touching
+the fingerprint reader or typing a password. `flux-cli approve status` will
+still report `polkit-1 cannot ask the phone`; stock Flux does not handle Polkit,
+and step 5 adds it.
 
-### 5. Install the add-on
+### 5. Install `flux-ios-approve`
 
-On aarch64 (check with `uname -m`), from the latest release:
+On `aarch64` (check with `uname -m`), install the prebuilt package from the
+latest release:
 
-    cd "$(mktemp -d)" &&
-    curl -fsSL https://api.github.com/repos/muness/flux-ios-approve/releases/latest |
-      jq -r '.assets[].browser_download_url' | xargs -n1 curl -fsSLO &&
-    sha256sum -c SHA256SUMS &&
-    sudo pacman -U ./flux-ios-approve-*.pkg.tar.xz
+```sh
+cd "$(mktemp -d)" &&
+curl -fsSL https://api.github.com/repos/muness/flux-ios-approve/releases/latest |
+  jq -r '.assets[].browser_download_url' | xargs -n1 curl -fsSLO &&
+sha256sum -c SHA256SUMS &&
+sudo pacman -U ./flux-ios-approve-*.pkg.tar.xz
+```
 
-On x86_64, or to build it yourself:
+On `x86_64`, or to build from source:
 
-    sudo pacman -S --needed base-devel git
-    git clone https://github.com/muness/flux-ios-approve
-    cd flux-ios-approve
-    makepkg -si
+```sh
+sudo pacman -S --needed base-devel git
+git clone https://github.com/muness/flux-ios-approve
+cd flux-ios-approve
+makepkg -si
+```
 
-Installing turns on sudo and Polkit. Check: `flux-ios-approve status` shows
-`sudo:   enabled` and `Polkit: enabled, socket listening`.
+Installing the package enables both `sudo` and Polkit automatically. Verify that
+`flux-ios-approve status` prints `sudo:   enabled` and
+`Polkit: enabled, socket listening`.
 
-### 6. Set up phone alerts
+### 6. Set up wake alerts
 
-Run this yourself, without `sudo`:
+Run this as your regular user, without `sudo`:
 
-    flux-ios-approve setup
+```sh
+flux-ios-approve setup
+```
 
-It prints a private topic address such as `https://ntfy.sh/flux-abc123…`.
-Anyone who has it can read and send your alerts, so keep it to yourself. Then on
-the iPhone:
+It prints a private topic URL such as `https://ntfy.sh/flux-abc123…`. Treat
+this URL as a secret: anyone who has it can read and send your alerts.
 
-1. In ntfy, add a subscription. The topic is the part after `ntfy.sh/`. Allow
-   notifications.
-2. In Shortcuts, make a shortcut with the single action **Open App → Flux** and
-   name it exactly `Open Flux`. Tapping an alert runs it.
+On your iPhone:
 
-Check: `flux-ios-approve test-alert` shows a "Flux test" notification, and
-tapping it opens Flux.
+1. Open **ntfy**, add a subscription for the topic (the part after `ntfy.sh/`),
+   and allow notifications.
+2. Open **Shortcuts**, create a shortcut named `Open Flux` with one action:
+   **Open App → Flux**. Tapping an alert runs this shortcut.
 
-### 7. Check it works
+Verify with `flux-ios-approve test-alert`. You should see a "Flux test"
+notification, and tapping it should open Flux.
+
+### 7. Verify all three auth methods
 
 `flux-ios-approve status` should print:
 
-    sudo:   enabled
-    Polkit: enabled, socket listening
-    enrolled iPhone: true
-    alert topic:     true
+```text
+sudo:   enabled
+Polkit: enabled, socket listening
+enrolled iPhone: true
+alert topic:     true
+```
 
-Run `pkexec true` and approve **on the phone**. A success by itself proves
-nothing, since the reader and password also work;
-`journalctl -t flux-ios-approve -n 1` should say `verified phone approval`.
-Then try `pkexec true` and `sudo -k; sudo true` with your finger or password.
-Close the `sudo -i` terminal.
+1. Run `pkexec true` and approve **on the phone**. Because fingerprint and
+   password also succeed, confirm the phone actually approved it:
+   `journalctl -t flux-ios-approve -n 1` should say `verified phone approval`.
+2. Run `pkexec true` and `sudo -k; sudo true` again using your fingerprint or
+   password.
+3. Close the root shell from step 1.
 
-## If a coding agent is installing this
+## Notes for coding agents
 
-- The person does these: the whole of step 1, the iPhone steps, pairing and
-  enrolling, every command that asks for a password or approval (`sudo`, `yay`,
-  `makepkg -si`), and `flux-ios-approve setup`.
-- Do not run `flux-ios-approve setup` or ask to see its output: it contains the
-  secret topic.
-- You can run the other checks: `flux-cli doctor`, `flux-cli status`,
-  `flux-ios-approve status` and `flux-ios-approve test-alert`.
-- Change sign-in settings only with `flux-cli approve` and `flux-ios-approve`.
-  Do not edit `/etc/pam.d` by hand.
-- If a check fails, stop, have the person run the matching `disable` from step 1,
+- **Human-only steps:** step 1, all iPhone steps, pairing and enrolling, every
+  command that prompts for authentication (`sudo`, `yay`, `makepkg -si`), and
+  `flux-ios-approve setup`.
+- **Do not run `flux-ios-approve setup`** or ask the user to paste its output;
+  it contains the private ntfy topic URL.
+- **Safe for an agent to run:** `flux-cli doctor`, `flux-cli status`,
+  `flux-ios-approve status`, and `flux-ios-approve test-alert`.
+- **Do not edit `/etc/pam.d` directly.** Use `flux-cli approve` and
+  `flux-ios-approve`.
+- If a check fails, stop, have the user run the `disable` commands from step 1,
   and report what failed.
 
-## What to expect
+## How prompts behave
 
-A desktop prompt offers the phone, the fingerprint reader and your password:
+On a desktop prompt, you can approve with your phone, your fingerprint reader,
+or your password:
 
-- The phone and the reader are live at the same moment. Whichever answers first
-  wins.
-- The password field opens when the scan fails or times out, or at once with
-  "Use password". The phone can still approve while it is open.
-- With the lid closed or no finger enrolled, the password field and the phone
-  are offered together.
-- A disconnected phone is alerted after 5 seconds without an answer, has 30
-  seconds to connect and then 20 to approve.
-- The dialog does not show the phone as a choice. The request is simply live on
-  it.
+- Phone approval and the fingerprint reader run at the same time; whichever
+  succeeds first wins.
+- When the fingerprint scan fails or times out, or when you click **Use
+  password**, the password field opens while the phone stays live.
+- With the laptop lid closed or no fingerprint enrolled, you get the password
+  field and the phone together.
+- If the phone is disconnected, the add-on waits 5 seconds before sending an
+  ntfy alert (so a quick fingerprint touch does not buzz your phone), then
+  waits 30 seconds for the phone to connect and 20 seconds for approval.
+- The desktop dialog still shows only Touch ID and password; the phone request
+  runs in parallel without changing the dialog UI.
 
-**"Use password" needs extra support.** The button comes from fprintd's password
-switch and a dialog that uses it, as on omarchy-mac. Stock Omarchy has neither:
-there the password field appears when the scan gives up, as it does without this
-add-on. Only the setup with the button has been tried.
+The **Use password** button requires a Polkit dialog and `fprintd` build that
+support switching straight to a password (such as `omarchy-mac`). Stock Omarchy
+does not ship that button; there, the password box appears after the
+fingerprint scan times out. Only the setup with that button has been tested.
 
-For `sudo` at the computer, Flux opens the same kind of prompt, so the choices
-are the same. Over SSH there is no prompt: a disconnected phone is alerted, and
-sudo waits up to 30 seconds before asking for the password.
+In a local terminal, `sudo` opens the same desktop prompt via Flux. Over SSH
+there is no desktop prompt: a disconnected phone gets an alert, and `sudo`
+waits up to 30 seconds before falling back to your password.
 
-A prompt that *requires* a fingerprint as well as a password is left alone.
+If a Polkit rule requires *both* a fingerprint and a password, this add-on
+skips it.
 
-## Away from home
+## Away from home (Tailscale)
 
-With Tailscale on the computer and the phone, give Flux the phone's name there:
+With Tailscale on both devices, register the phone's Tailscale name in Flux:
 
-    flux-cli --device "iPhone" addresses add <tailscale-name>
+```sh
+flux-cli --device "iPhone" addresses add <tailscale-name>
+```
 
-`flux-cli status` shows your phone's device name. While it waits, this add-on
-asks Flux to connect to that address every few seconds. The same 30-second wait
-applies. This has not been tried away from home yet.
+Check `flux-cli status` if your phone uses a different device name. While
+waiting for approval, `flux-ios-approve` asks Flux to connect to that address
+every few seconds within the same 30-second window. This path is untested away
+from home.
 
-## If something is wrong
+## Troubleshooting
 
-- `status` says sudo is not enabled: finish step 4, then
+- **`status` says `sudo: not enabled`:** complete step 4, then run
   `sudo flux-ios-approve enable`.
-- `sudo` waits for your finger and asks the phone only afterwards: the reader
-  was set up after Flux approval. Run `sudo flux-cli approve disable`,
+- **`sudo` waits for a fingerprint before asking the phone:** you set up the
+  fingerprint reader after Flux approval. Run `sudo flux-cli approve disable`,
   `sudo flux-cli approve enable`, then `sudo flux-ios-approve enable`.
-- You changed the fingerprint setup, or ran `flux-cli approve` again: run
-  `sudo flux-ios-approve enable`.
-- No alert: alerts are sent only while the phone is disconnected. Try
-  `flux-ios-approve test-alert` and check the ntfy subscription.
-- Logs: `journalctl -t flux-ios-approve`.
+- **Changed fingerprint enrollment or re-ran `flux-cli approve`:** run
+  `sudo flux-ios-approve enable` to restore the PAM order.
+- **No phone alert arrives:** alerts only fire when the phone is disconnected.
+  Run `flux-ios-approve test-alert` and check the ntfy subscription.
+- **Logs:** `journalctl -t flux-ios-approve`.
 
-## Update and remove
+## Update and uninstall
 
-To update, repeat step 5. To turn it off, run `sudo flux-ios-approve disable`;
-to remove it, `sudo pacman -R flux-ios-approve`. Both take the PAM lines out.
-The previous PAM files are kept in `/var/lib/flux-ios-approve/`.
+- **Update:** repeat step 5.
+- **Disable without removing:** `sudo flux-ios-approve disable`.
+- **Uninstall:** `sudo pacman -R flux-ios-approve`.
+
+Both disable and uninstall remove the PAM lines added by this package. Backups
+of your previous PAM files live in `/var/lib/flux-ios-approve/`.
 
 ## Security
 
-- **The phone does not show what a desktop prompt is for.** It says only
-  `polkit-1`. Approve only when the dialog on the computer is one you expect.
-- The alert only reminds you. Approval is a signature from the enrolled phone,
-  checked by Flux's own code against `/etc/flux/approve/`.
+- **Polkit prompts show `polkit-1` on the phone, not the app or action.** Only
+  approve when you expect the desktop dialog on screen.
+- **The ntfy alert cannot approve anything.** It only reminds you to open Flux.
+  Approval requires a cryptographic signature from your enrolled phone,
+  verified by Flux's own code against `/etc/flux/approve/`.
