@@ -79,15 +79,16 @@ Also install the free [ntfy app](https://apps.apple.com/app/ntfy/id1625396347).
 
 ### 3. Keep a root shell open
 
-Steps 4 and 5 edit `/etc/pam.d/sudo` and `/etc/pam.d/polkit-1`. Before
-continuing, open a second terminal, run `sudo -i`, and leave it open until
-step 7 succeeds. If `sudo` or desktop password prompts stop working, revert
-from that root shell:
+Steps 4 and 5 edit `/etc/pam.d/sudo` and `/etc/pam.d/polkit-1`. Open a second
+terminal, start a root shell, and leave it open until step 7 succeeds:
 
 ```sh
-flux-ios-approve disable     # after step 5 installs the package
-flux-cli approve disable     # turns off Flux approval
+sudo -i
 ```
+
+Do not run anything else in that window unless something breaks. If `sudo` or
+desktop prompts stop working, run `flux-cli approve disable` there (to undo
+step 4) or `flux-ios-approve disable` (to undo step 5, once installed).
 
 ### 4. Pair and enroll the phone
 
