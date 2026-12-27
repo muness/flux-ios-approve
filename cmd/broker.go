@@ -215,8 +215,17 @@ func authenticate(ctx context.Context, who account, asking func() error) error {
 }
 
 func verifyPhone(ctx context.Context, local approve.User, mode, service, source string) error {
-	if err := wake(ctx, local.Name, mode); err != nil && ctx.Err() != nil {
-		return ctx.Err()
+	if err := wake(ctx, local.Name, mode); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if mode == "request" {
+			// Don't submit a blind approval against an offline device.
+			key, keyErr := approve.ReadKey(approve.KeyPath(local.Name), 0)
+			if keyErr != nil || !phoneOnline(local.UID, key.DeviceID) {
+				return errWake
+			}
+		}
 	}
 	host, err := os.Hostname()
 	if err != nil {

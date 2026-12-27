@@ -266,7 +266,11 @@ account. Send one JSON object on stdin and close the pipe:
 Both strings are signed. Use nonempty text without control characters, at
 most 256 UTF-8 bytes each and 4096 bytes total including JSON. Only exit
 status zero means the phone approved. An offline phone gets a generic wake
-alert. There's no desktop fallback.
+alert. If the alert cannot be delivered, opening Flux manually during the
+connection window still works. There's no desktop fallback. For `request`,
+exit 70 indicates a phone connection problem, 71 an explicit denial and
+72 a timeout. Other nonzero results are unconfirmed, not user denials.
+Never resubmit a request automatically.
 
 `flux-ios-approve review-alert USER ID` (also root only) sends a reminder,
 not an approval. The ID must be 12 lowercase hexadecimal digits. Set

@@ -5,6 +5,7 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/sha256"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -14,6 +15,21 @@ import (
 
 	"flux/internal/approve"
 )
+
+func TestRequestFailureDistinguishesDenialFromTransport(t *testing.T) {
+	for err, want := range map[error]int{
+		errWake:                               70,
+		&approve.RemoteError{Code: "offline"}: 70,
+		approve.ErrDenied:                     71,
+		approve.ErrTimeout:                    72,
+		approve.ErrBadSignature:               1,
+		errors.New("offline"):                 1,
+	} {
+		if got := requestFailure(err); got != want {
+			t.Fatalf("%v: got %d, want %d", err, got, want)
+		}
+	}
+}
 
 func TestRequestRejectsAmbiguousInput(t *testing.T) {
 	const valid = `{"service":"deploy","source":"production"}`

@@ -22,7 +22,8 @@ const (
 
 func main() {
 	var err error
-	switch args := os.Args[1:]; {
+	args := os.Args[1:]
+	switch {
 	case len(args) == 1 && args[0] == "broker":
 		broker()
 	case len(args) == 2 && args[0] == "request":
@@ -48,6 +49,9 @@ func main() {
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "flux-ios-approve:", err)
+		if len(args) == 2 && args[0] == "request" {
+			os.Exit(requestFailure(err))
+		}
 		os.Exit(1)
 	}
 }

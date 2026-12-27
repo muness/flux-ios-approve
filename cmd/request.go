@@ -28,6 +28,27 @@ func requestUser(name string) (approve.User, error) {
 	return local, nil
 }
 
+var errWake = errors.New("could not establish the enrolled phone connection")
+
+// The caller must never infer approval or a user denial from transport errors.
+func requestFailure(err error) int {
+	var remote *approve.RemoteError
+	switch {
+	case errors.Is(err, errWake):
+		return 70
+	case errors.Is(err, approve.ErrDenied):
+		return 71
+	case errors.Is(err, approve.ErrTimeout):
+		return 72
+	case errors.As(err, &remote):
+		switch remote.Code {
+		case "offline", "not_paired", "not_found":
+			return 70
+		}
+	}
+	return 1
+}
+
 func request(name string, in io.Reader) error {
 	local, err := requestUser(name)
 	if err != nil {

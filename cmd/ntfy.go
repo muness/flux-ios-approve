@@ -8,10 +8,12 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -129,7 +131,17 @@ func (p ntfyConfig) publish(ctx context.Context, alert ntfyAlert, transport http
 		Transport:     transport,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
+	// A reset during connection setup cannot have delivered the POST. Once
+	// the transport has a connection, even a lost response is ambiguous.
+	var connected atomic.Bool
+	trace := &httptrace.ClientTrace{GotConn: func(httptrace.GotConnInfo) { connected.Store(true) }}
+	req = req.WithContext(httptrace.WithClientTrace(ctx, trace))
 	res, err := client.Do(req)
+	_, standardTransport := transport.(*http.Transport)
+	if (transport == nil || standardTransport) && errors.Is(err, syscall.ECONNRESET) && !connected.Load() && ctx.Err() == nil {
+		req.Body, _ = req.GetBody() // strings.Reader always supplies a fresh body.
+		res, err = client.Do(req)
+	}
 	if err != nil {
 		// The URL holds the topic, which must stay out of logs.
 		var failed *url.Error
