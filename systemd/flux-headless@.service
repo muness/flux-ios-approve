@@ -1,0 +1,26 @@
+[Unit]
+Description=Headless Flux approval endpoint for UID %i
+Requires=user-runtime-dir@%i.service
+After=user-runtime-dir@%i.service network.target
+
+[Service]
+User=%i
+Environment=XDG_RUNTIME_DIR=/run/user/%i
+ExecStart=fluxd -headless
+Restart=on-failure
+RestartSec=5
+UMask=0077
+LimitCORE=0
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ReadWritePaths=/home /run/user/%i
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+
+[Install]
+WantedBy=multi-user.target

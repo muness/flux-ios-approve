@@ -35,13 +35,15 @@ func notify(mode string) error {
 		alert = sudoAlert
 	case "polkit":
 		alert, quiet = polkitAlert, quietPeriod
+	case "request":
+		alert = ntfyAlert{title: "Flux approval", body: "Tap to open Flux and review an access request."}
 	default:
-		return errors.New("usage: flux-ios-approve notify sudo|polkit")
+		return errors.New("usage: flux-ios-approve notify sudo|polkit|request")
 	}
-	return notifyAndWait(os.Stderr, alert, quiet)
+	return notifyAndWait(os.Stderr, alert, quiet, mode == "request")
 }
 
-func notifyAndWait(out io.Writer, alert ntfyAlert, quiet time.Duration) error {
+func notifyAndWait(out io.Writer, alert ntfyAlert, quiet time.Duration, request bool) error {
 	if os.Getuid() == 0 || os.Geteuid() != os.Getuid() {
 		return nil
 	}
@@ -60,7 +62,7 @@ func notifyAndWait(out io.Writer, alert ntfyAlert, quiet time.Duration) error {
 		return errors.New("cannot connect to fluxd")
 	}
 	defer c.Close()
-	return waitForPhone(ctx, c, key.DeviceID, out, quiet, alert.notifyPhone)
+	return waitForPhone(ctx, c, key.DeviceID, out, quiet, request, alert.notifyPhone)
 }
 
 type snapshot struct {
@@ -116,7 +118,7 @@ func (s snapshot) online(id string) (bool, error) {
 }
 
 // waitForPhone alerts an absent phone, after quiet, and waits for it to connect.
-func waitForPhone(ctx context.Context, c *ipc.Client, id string, out io.Writer, quiet time.Duration, notify func(context.Context) error) error {
+func waitForPhone(ctx context.Context, c *ipc.Client, id string, out io.Writer, quiet time.Duration, request bool, notify func(context.Context) error) error {
 	stop := context.AfterFunc(ctx, func() { c.Close() })
 	defer stop()
 	probe, cancel := context.WithTimeout(ctx, 3*time.Second)
@@ -132,10 +134,19 @@ func waitForPhone(ctx context.Context, c *ipc.Client, id string, out io.Writer, 
 		return err
 	}
 	alert := func() error {
-		if err := notify(ctx); err != nil {
+		if request {
+			// A push is a hint, not the signed request. Leave time to
+			// reconnect even when ntfy fails or the user opens Flux directly.
+			push, cancel := context.WithTimeout(ctx, 6*time.Second)
+			defer cancel()
+			if err := notify(push); err != nil {
+				fmt.Fprintln(out, "Wake-up unavailable. Waiting for Flux to open on your iPhone.")
+				return nil
+			}
+		} else if err := notify(ctx); err != nil {
 			return err
 		}
-		fmt.Fprintln(out, "Open Flux on your iPhone. Waiting for it to connect…")
+		fmt.Fprintln(out, "ntfy accepted the wake-up. Open Flux on your iPhone.")
 		return nil
 	}
 	var due <-chan time.Time

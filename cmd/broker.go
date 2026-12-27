@@ -138,10 +138,10 @@ func phoneOnline(uid int, device string) bool {
 
 // wake alerts the phone and waits for it. It is best effort: without a
 // connected phone the approval below fails and PAM moves on.
-func wake(ctx context.Context, name string) error {
+func wake(ctx context.Context, name, mode string) error {
 	ctx, cancel := context.WithTimeout(ctx, wakeLimit)
 	defer cancel()
-	return asUser(ctx, name, "notify", "polkit")
+	return asUser(ctx, name, "notify", mode)
 }
 
 // The native PAM module authenticates the account against the desktop agent's
@@ -211,8 +211,21 @@ func authenticate(ctx context.Context, who account, asking func() error) error {
 	if err := asking(); err != nil {
 		return err
 	}
-	if err := wake(ctx, local.Name); err != nil && ctx.Err() != nil {
-		return ctx.Err()
+	return verifyPhone(ctx, local, "polkit", "polkit-1", "")
+}
+
+func verifyPhone(ctx context.Context, local approve.User, mode, service, source string) error {
+	if err := wake(ctx, local.Name, mode); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if mode == "request" {
+			// Don't submit a blind approval against an offline device.
+			key, keyErr := approve.ReadKey(approve.KeyPath(local.Name), 0)
+			if keyErr != nil || !phoneOnline(local.UID, key.DeviceID) {
+				return errWake
+			}
+		}
 	}
 	host, err := os.Hostname()
 	if err != nil {
@@ -220,7 +233,8 @@ func authenticate(ctx context.Context, who account, asking func() error) error {
 	}
 	return approve.Run(ctx, approve.Options{
 		User:      local.Name,
-		Service:   "polkit-1",
+		Service:   service,
+		RHost:     source,
 		Host:      host,
 		KeyPath:   approve.KeyPath(local.Name),
 		KeyOwner:  0,

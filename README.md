@@ -254,6 +254,39 @@ waiting for approval, `flux-ios-approve` asks Flux to connect to that address
 every few seconds within the same 30-second window. This path is untested away
 from home.
 
+## Optional: phone approval for system services
+
+As root, run `flux-ios-approve request USER` for an enrolled local non-root
+account. Send one JSON object on stdin and close the pipe:
+
+```json
+{"service":"Deploy release","source":"Production, version 42"}
+```
+
+Both strings are signed. Use nonempty text without control characters, at
+most 256 UTF-8 bytes each and 4096 bytes total including JSON. Only exit
+status zero means the phone approved. An offline phone gets a generic wake
+alert. If the alert cannot be delivered, opening Flux manually during the
+connection window still works. There's no desktop fallback. For `request`,
+exit 70 indicates a phone connection problem, 71 an explicit denial and
+72 a timeout. Other nonzero results are unconfirmed, not user denials.
+Never resubmit a request automatically.
+
+`flux-ios-approve review-alert USER ID` (also root only) sends a reminder,
+not an approval. The ID must be 12 lowercase hexadecimal digits. Set
+`/etc/flux-ios-approve/review-prefix` to a single app link prefix such as
+`example://review/`. Make the directory and file root-owned, readable by
+the account and writable only by root. The notifier runs as that account
+and appends the ID to the prefix. Neither command accepts notification text.
+
+On a headless host, enable `flux-headless@UID.service` with the account's
+numeric UID instead of starting a desktop instance. Use an account with a
+home under `/home`. The pinned Flux version limits discovery in `-headless`
+mode to loopback. Pair by the phone's reachable address, verify the pairing
+code, enroll and configure alerts as that account. To add a stable address
+for reconnects, run `flux-cli --device iPhone addresses add ADDRESS`, using
+the actual paired device name and its reachable LAN or VPN address.
+
 ## Troubleshooting
 
 - **`status` says `sudo: not enabled`:** complete step 4, then run

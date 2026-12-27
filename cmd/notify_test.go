@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -13,6 +14,8 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -44,6 +47,56 @@ func (p phoneFixture) Subscribe(send func(string, any)) func() {
 	return func() {}
 }
 
+func TestWakeResetBeforeAndAfterDelivery(t *testing.T) {
+	for _, before := range []bool{true, false} {
+		var attempts, posts atomic.Int32
+		transport := &http.Transport{
+			DialTLSContext: func(context.Context, string, string) (net.Conn, error) {
+				if attempts.Add(1) == 1 && before {
+					return nil, syscall.ECONNRESET
+				}
+				client, server := net.Pipe()
+				go func() {
+					defer server.Close()
+					req, err := http.ReadRequest(bufio.NewReader(server))
+					if err != nil {
+						return
+					}
+					defer req.Body.Close()
+					body, err := io.ReadAll(req.Body)
+					if err != nil || string(body) != testAlert.body {
+						return
+					}
+					posts.Add(1)
+					if before {
+						io.WriteString(server, "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{\"event\":\"message\"}")
+					}
+				}()
+				if !before {
+					return resetAfterWrite{client}, nil
+				}
+				return client, nil
+			},
+		}
+		p := ntfyConfig{TopicURL: "https://ntfy.example/test"}
+		err := p.publish(t.Context(), testAlert, transport)
+		transport.CloseIdleConnections()
+		if (err == nil) != before || posts.Load() != 1 || attempts.Load() != map[bool]int32{true: 2, false: 1}[before] {
+			t.Fatalf("before=%t: attempts=%d posts=%d error=%v", before, attempts.Load(), posts.Load(), err)
+		}
+	}
+}
+
+type resetAfterWrite struct{ net.Conn }
+
+func (c resetAfterWrite) Read(b []byte) (int, error) {
+	n, err := c.Conn.Read(b)
+	if err == io.EOF {
+		return n, syscall.ECONNRESET
+	}
+	return n, err
+}
+
 func TestWaitForEnrolledPhone(t *testing.T) {
 	offline := phoneState{ID: "enrolled", App: "ios", Paired: true}
 	online := offline
@@ -59,6 +112,7 @@ func TestWaitForEnrolledPhone(t *testing.T) {
 		initial    []phoneState
 		current    []phoneState
 		notifyErr  error
+		request    bool
 		quiet      time.Duration
 		wantAlerts int
 		wantError  string
@@ -66,6 +120,7 @@ func TestWaitForEnrolledPhone(t *testing.T) {
 		{name: "connects in the quiet period", initial: []phoneState{offline}, current: []phoneState{online}, quiet: 100 * time.Millisecond},
 		{name: "still away after the quiet period", initial: []phoneState{offline}, current: []phoneState{offline}, quiet: 20 * time.Millisecond, wantAlerts: 1, wantError: "did not connect in time"},
 		{name: "already online", initial: []phoneState{online}},
+		{name: "live phone never calls ntfy even if provider is down", initial: []phoneState{online}, notifyErr: errors.New("ntfy unavailable")},
 		{name: "reconnects before subscribe", initial: []phoneState{offline}, current: []phoneState{online}, wantAlerts: 1},
 		{name: "stock daemon starts before iPhone connects", initial: []phoneState{withoutIdentity}, current: []phoneState{online}, wantAlerts: 1},
 		{name: "known Android device does not trigger wake", initial: []phoneState{android}, wantError: "not a paired iPhone"},
@@ -73,6 +128,9 @@ func TestWaitForEnrolledPhone(t *testing.T) {
 		{name: "unpaired while waiting", initial: []phoneState{offline}, current: []phoneState{other}, wantAlerts: 1, wantError: "not a paired iPhone"},
 		{name: "not enrolled in this daemon", initial: []phoneState{other}, wantError: "not a paired iPhone"},
 		{name: "provider rejects alert", initial: []phoneState{offline}, notifyErr: errors.New("ntfy unavailable"), wantAlerts: 1, wantError: "ntfy unavailable"},
+		{name: "service reconnects despite failed wake", request: true, initial: []phoneState{offline}, current: []phoneState{online}, notifyErr: errors.New("ntfy unavailable"), wantAlerts: 1},
+		{name: "unreachable service never approves", request: true, initial: []phoneState{offline}, current: []phoneState{offline}, notifyErr: errors.New("ntfy unavailable"), wantAlerts: 1, wantError: "did not connect in time"},
+		{name: "connected service skips push", request: true, initial: []phoneState{online}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "s")
@@ -90,7 +148,7 @@ func TestWaitForEnrolledPhone(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 250*time.Millisecond)
 			defer cancel()
 			alerts := 0
-			err = waitForPhone(ctx, c, "enrolled", io.Discard, tt.quiet, func(context.Context) error {
+			err = waitForPhone(ctx, c, "enrolled", io.Discard, tt.quiet, tt.request, func(context.Context) error {
 				alerts++
 				return tt.notifyErr
 			})
@@ -163,7 +221,7 @@ func TestDialsExtraAddressUntilTheDeviceConnects(t *testing.T) {
 	defer c.Close()
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 	defer cancel()
-	if err := waitForPhone(ctx, c, "enrolled", io.Discard, 0, func(context.Context) error { return nil }); err != nil {
+	if err := waitForPhone(ctx, c, "enrolled", io.Discard, 0, false, func(context.Context) error { return nil }); err != nil {
 		t.Fatal(err)
 	}
 }

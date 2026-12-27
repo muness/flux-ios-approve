@@ -1,6 +1,6 @@
 # Maintainer: Muness Castle
 pkgname=flux-ios-approve
-pkgver=0.1.3
+pkgver=0.1.5
 pkgrel=1
 pkgdesc='Approve sudo and desktop prompts on your iPhone with stock Flux'
 arch=('aarch64' 'x86_64')
@@ -41,7 +41,7 @@ package() {
   install -Dm755 $pkgname -t "$pkgdir/usr/bin"
   install -Dm755 "$startdir/pam/sudo-hook" -t "$pkgdir/usr/lib/$pkgname"
   install -Dm755 pam_flux_ios_approve.so -t "$pkgdir/usr/lib/security"
-  install -Dm644 "$startdir/systemd/flux-ios-approve.socket" "$startdir/systemd/flux-ios-approve@.service" \
+  install -Dm644 "$startdir"/systemd/{flux-ios-approve.socket,flux-ios-approve@.service,flux-headless@.service} \
     -t "$pkgdir/usr/lib/systemd/system"
   install -Dm644 "$startdir/LICENSE" -t "$pkgdir/usr/share/licenses/$pkgname"
   install -Dm644 "$startdir/README.md" -t "$pkgdir/usr/share/doc/$pkgname"
