@@ -25,8 +25,14 @@ func main() {
 	switch args := os.Args[1:]; {
 	case len(args) == 1 && args[0] == "broker":
 		broker()
+	case len(args) == 2 && args[0] == "request":
+		err = request(args[1], os.Stdin)
+	case len(args) == 3 && args[0] == "review-alert":
+		err = remind(args[1], args[2])
 	case len(args) == 2 && args[0] == "notify":
 		err = notify(args[1])
+	case len(args) == 2 && args[0] == "notify-review":
+		err = notifyReview(args[1])
 	case len(args) == 1 && args[0] == "setup":
 		err = setup(os.Stdout)
 	case len(args) == 1 && args[0] == "test-alert":

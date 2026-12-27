@@ -66,6 +66,7 @@ func TestWaitForEnrolledPhone(t *testing.T) {
 		{name: "connects in the quiet period", initial: []phoneState{offline}, current: []phoneState{online}, quiet: 100 * time.Millisecond},
 		{name: "still away after the quiet period", initial: []phoneState{offline}, current: []phoneState{offline}, quiet: 20 * time.Millisecond, wantAlerts: 1, wantError: "did not connect in time"},
 		{name: "already online", initial: []phoneState{online}},
+		{name: "live phone never calls ntfy even if provider is down", initial: []phoneState{online}, notifyErr: errors.New("ntfy unavailable")},
 		{name: "reconnects before subscribe", initial: []phoneState{offline}, current: []phoneState{online}, wantAlerts: 1},
 		{name: "stock daemon starts before iPhone connects", initial: []phoneState{withoutIdentity}, current: []phoneState{online}, wantAlerts: 1},
 		{name: "known Android device does not trigger wake", initial: []phoneState{android}, wantError: "not a paired iPhone"},

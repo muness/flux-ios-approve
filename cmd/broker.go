@@ -138,10 +138,10 @@ func phoneOnline(uid int, device string) bool {
 
 // wake alerts the phone and waits for it. It is best effort: without a
 // connected phone the approval below fails and PAM moves on.
-func wake(ctx context.Context, name string) error {
+func wake(ctx context.Context, name, mode string) error {
 	ctx, cancel := context.WithTimeout(ctx, wakeLimit)
 	defer cancel()
-	return asUser(ctx, name, "notify", "polkit")
+	return asUser(ctx, name, "notify", mode)
 }
 
 // The native PAM module authenticates the account against the desktop agent's
@@ -211,7 +211,11 @@ func authenticate(ctx context.Context, who account, asking func() error) error {
 	if err := asking(); err != nil {
 		return err
 	}
-	if err := wake(ctx, local.Name); err != nil && ctx.Err() != nil {
+	return verifyPhone(ctx, local, "polkit", "polkit-1", "")
+}
+
+func verifyPhone(ctx context.Context, local approve.User, mode, service, source string) error {
+	if err := wake(ctx, local.Name, mode); err != nil && ctx.Err() != nil {
 		return ctx.Err()
 	}
 	host, err := os.Hostname()
@@ -220,7 +224,8 @@ func authenticate(ctx context.Context, who account, asking func() error) error {
 	}
 	return approve.Run(ctx, approve.Options{
 		User:      local.Name,
-		Service:   "polkit-1",
+		Service:   service,
+		RHost:     source,
 		Host:      host,
 		KeyPath:   approve.KeyPath(local.Name),
 		KeyOwner:  0,

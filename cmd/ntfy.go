@@ -21,12 +21,13 @@ import (
 type ntfyAlert struct {
 	title string
 	body  string
+	click string
 }
 
 var (
-	sudoAlert   = ntfyAlert{"Flux sudo", "Tap to open Flux and approve sudo."}
-	testAlert   = ntfyAlert{"Flux test", "Phone alerts from this computer work."}
-	polkitAlert = ntfyAlert{"Flux approval", "Tap to open Flux and approve the desktop request."}
+	sudoAlert   = ntfyAlert{title: "Flux sudo", body: "Tap to open Flux and approve sudo."}
+	testAlert   = ntfyAlert{title: "Flux test", body: "Phone alerts from this computer work."}
+	polkitAlert = ntfyAlert{title: "Flux approval", body: "Tap to open Flux and approve the desktop request."}
 )
 
 type ntfyConfig struct {
@@ -119,7 +120,11 @@ func (p ntfyConfig) publish(ctx context.Context, alert ntfyAlert, transport http
 	}
 	req.Header.Set("Content-Type", "text/plain; charset=utf-8")
 	req.Header.Set("Title", alert.title)
-	req.Header.Set("Click", "shortcuts://run-shortcut?name=Open%20Flux")
+	if alert.click != "" {
+		req.Header.Set("Click", alert.click)
+	} else {
+		req.Header.Set("Click", "shortcuts://run-shortcut?name=Open%20Flux")
+	}
 	client := &http.Client{
 		Transport:     transport,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },

@@ -35,8 +35,10 @@ func notify(mode string) error {
 		alert = sudoAlert
 	case "polkit":
 		alert, quiet = polkitAlert, quietPeriod
+	case "request":
+		alert = ntfyAlert{title: "Flux approval", body: "Tap to open Flux and review an access request."}
 	default:
-		return errors.New("usage: flux-ios-approve notify sudo|polkit")
+		return errors.New("usage: flux-ios-approve notify sudo|polkit|request")
 	}
 	return notifyAndWait(os.Stderr, alert, quiet)
 }
@@ -135,7 +137,7 @@ func waitForPhone(ctx context.Context, c *ipc.Client, id string, out io.Writer, 
 		if err := notify(ctx); err != nil {
 			return err
 		}
-		fmt.Fprintln(out, "Open Flux on your iPhone. Waiting for it to connect…")
+		fmt.Fprintln(out, "ntfy accepted the wake-up. Open Flux on your iPhone.")
 		return nil
 	}
 	var due <-chan time.Time
